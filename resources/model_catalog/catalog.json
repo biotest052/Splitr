@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "id": "kim-vocal-2",
+      "name": "Kim Vocal 2",
+      "creator": "Kimberley Jensen",
+      "architecture": "MDX-Net",
+      "filename": "Kim_Vocal_2.onnx",
+      "download_size": "66.8 MB",
+      "source": "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/blob/main/Kim_Vocal_2.onnx",
+      "download": "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/resolve/main/Kim_Vocal_2.onnx",
+      "sha256": "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b",
+      "license": "Upstream checkpoint license unverified",
+      "vocals_sdr": null,
+      "instrumental_sdr": null
+    }
+  ]
+}
