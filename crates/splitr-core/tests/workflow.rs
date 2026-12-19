@@ -4,27 +4,29 @@ use splitr_core::{
     models, separation,
     settings::{Format, Settings},
 };
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 fn tone(path: &Path, sample_rate: &str, channels: &str, codec: &str) {
-    let output = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=0.25",
-            "-ar",
-            sample_rate,
-            "-ac",
-            channels,
-            "-c:a",
-            codec,
-        ])
-        .arg(path)
-        .output()
-        .expect("FFmpeg is a test dependency");
+    let output = std::process::Command::new(
+        splitr_core::tools::find("ffmpeg").expect("FFmpeg is a test dependency"),
+    )
+    .args([
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=0.25",
+        "-ar",
+        sample_rate,
+        "-ac",
+        channels,
+        "-c:a",
+        codec,
+    ])
+    .arg(path)
+    .output()
+    .expect("FFmpeg is a test dependency");
     assert!(
         output.status.success(),
         "{}",
@@ -135,5 +137,55 @@ async fn real_worker_exports_readable_stems() {
         assert_eq!(info.channels, 2);
         let duration = info.duration.unwrap().parse::<f64>().unwrap();
         assert!((duration - 0.25).abs() <= 1.0 / 44100.0);
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "downloads the pinned Windows runtime tools"]
+async fn windows_runtime_tools() {
+    use splitr_core::{tools, worker};
+    worker::setup_system_tools().await.unwrap();
+    for tool in ["ffmpeg", "ffprobe", "ffplay", "sqlite3", "uv"] {
+        let version = if tool.starts_with("ff") {
+            "-version"
+        } else {
+            "--version"
+        };
+        let status = tools::command(tool).arg(version).status().await.unwrap();
+        assert!(status.success(), "{tool} did not start");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("SPLITR – piano and vocals.wav");
+    tone(&input, "44100", "2", "pcm_s16le");
+    assert_eq!(audio::inspect(&input).await.unwrap().channels, 2);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "installs the Windows worker and downloads the starter checkpoint"]
+async fn windows_first_run_separation() {
+    let catalog = models::catalog().unwrap();
+    splitr_core::worker::setup_starter(&catalog[0], |_| {})
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("SPLITR – piano and vocals.wav");
+    tone(&input, "44100", "2", "pcm_s16le");
+    let settings = Settings {
+        output: Some(directory.path().to_owned()),
+        format: Format::Flac,
+        ..Settings::default()
+    };
+    let (_sender, receiver) = tokio::sync::oneshot::channel();
+    let stems = separation::separate(&input, &catalog[0], &settings, receiver, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(stems.len(), 2);
+    for stem in stems {
+        assert_eq!(stem.extension().unwrap(), "flac");
+        let info = audio::inspect(&stem).await.unwrap();
+        assert_eq!(info.sample_rate, "44100");
+        assert_eq!(info.channels, 2);
     }
 }

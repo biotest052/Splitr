@@ -1,0 +1,54 @@
+name: Windows desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_separation:
+        description: Install the worker and test real CPU separation
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+      - name: Verify Windows tool downloads and audio workflow
+        shell: pwsh
+        run: |
+          cargo test --locked -p splitr-core windows_runtime_tools -- --ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --workspace
+      - name: Verify first-run setup and stem export
+        if: inputs.test_separation
+        run: cargo test --locked -p splitr-core windows_first_run_separation -- --ignored
+      - name: Build native desktop
+        run: cargo build --locked --release -p splitr
+      - name: Create portable ZIP and per-user installer
+        shell: pwsh
+        run: |
+          $payload = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\splitr-payload"
+          $artifacts = New-Item -ItemType Directory -Path "$env:GITHUB_WORKSPACE\windows-artifacts"
+          Copy-Item target/release/splitr.exe $payload.FullName
+          Copy-Item LICENSE (Join-Path $payload.FullName 'LICENSE.txt')
+          Copy-Item resources/fonts/ibm-plex-sans/license.txt (Join-Path $payload.FullName 'IBM-Plex-Sans-LICENSE.txt')
+          Compress-Archive -Path "$($payload.FullName)\*" -DestinationPath (Join-Path $artifacts.FullName 'SPLITR-Windows-x64.zip')
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $installer = Join-Path $artifacts.FullName 'SPLITR-Windows-x64-Setup.exe'
+          & $nsis "/DPAYLOAD=$($payload.FullName)" "/DOUTPUT=$installer" packaging/windows/SPLITR.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SPLITR-Windows-x64
+          path: windows-artifacts/
+          if-no-files-found: error

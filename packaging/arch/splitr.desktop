@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=SPLITR
+Comment=Separate music into stems
+Exec=splitr
+Terminal=false
+Categories=AudioVideo;Audio;

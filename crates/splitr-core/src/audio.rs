@@ -1,7 +1,7 @@
+use crate::tools;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::path::Path;
-use tokio::process::Command;
 
 #[derive(Debug, Deserialize)]
 pub struct AudioInfo {
@@ -24,7 +24,7 @@ struct Container {
 
 pub async fn inspect(path: &Path) -> Result<AudioInfo> {
     ensure!(path.is_file(), "Choose a regular audio file");
-    let output = Command::new("ffprobe")
+    let output = tools::command("ffprobe")
         .args([
             "-v",
             "error",

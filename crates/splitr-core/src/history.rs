@@ -1,11 +1,11 @@
 use crate::settings::Settings;
+use crate::tools;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tokio::process::Command;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Outcome {
@@ -30,7 +30,7 @@ pub fn database_path() -> Result<PathBuf> {
 
 async fn query(database: &Path, sql: &str) -> Result<Vec<u8>> {
     fs::create_dir_all(database.parent().context("Invalid history database path")?)?;
-    let output = Command::new("sqlite3")
+    let output = tools::command("sqlite3")
         .args(["-batch", "-bail", "-cmd", ".timeout 5000"])
         .arg(database)
         .arg(format!("CREATE TABLE IF NOT EXISTS job_history (id INTEGER PRIMARY KEY, payload TEXT NOT NULL); {sql}"))

@@ -2,6 +2,7 @@ use crate::{
     audio,
     models::{Model, model_directory},
     settings::Settings,
+    tools, worker,
 };
 use anyhow::{Context, Result};
 use std::{
@@ -11,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
 };
-use tokio::{process::Command, sync::oneshot};
+use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
 pub enum Stage {
@@ -44,16 +45,14 @@ pub async fn separate(
             .or_else(|| input.parent())
             .context("Choose an output folder")?;
         fs::create_dir_all(output)?;
-        #[cfg(unix)]
         if let Some(duration) = metadata
             .duration
             .as_deref()
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
         {
-            let space = rustix::fs::statvfs(output)
-                .context("Could not check free space in the output folder")?;
-            let available = space.f_bavail.saturating_mul(space.f_frsize);
+            let available =
+                free_space(output).context("Could not check free space in the output folder")?;
             let estimated = (duration * 44100.0 * 2.0 * 4.0 * 4.0).ceil() as u64;
             anyhow::ensure!(
                 available >= estimated,
@@ -62,8 +61,9 @@ pub async fn separate(
         }
         let format = settings.format.extension();
         let checkpoint_directory = model_directory()?;
+        let executable = worker::executable()?;
         let worker = Worker {
-            executable: OsStr::new("audio-separator"),
+            executable: executable.as_os_str(),
             input: &input,
             filename: &model.filename,
             checkpoint_directory: &checkpoint_directory,
@@ -102,6 +102,35 @@ pub async fn separate(
         _ = &mut cancel => anyhow::bail!("Cancelled"),
         result = backend => result,
     }
+}
+
+#[cfg(unix)]
+fn free_space(directory: &Path) -> std::io::Result<u64> {
+    let space = rustix::fs::statvfs(directory)?;
+    Ok(space.f_bavail.saturating_mul(space.f_frsize))
+}
+
+#[cfg(windows)]
+fn free_space(directory: &Path) -> std::io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut path = directory
+        .canonicalize()?
+        .as_os_str()
+        .encode_wide()
+        .collect::<Vec<_>>();
+    if path.last() != Some(&(b'\\' as u16)) {
+        path.push(b'\\' as u16);
+    }
+    path.push(0);
+    let mut available = 0;
+    let success =
+        unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) };
+    if success == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(available)
 }
 
 struct Worker<'a> {
@@ -151,7 +180,7 @@ impl Worker<'_> {
             .prefix(".splitr-work-")
             .tempdir_in(output)?;
         let mut log = tempfile::tempfile()?;
-        let mut command = Command::new(self.executable);
+        let mut command = tools::command_path(self.executable);
         if cpu_only {
             command.env("CUDA_VISIBLE_DEVICES", "-1");
         }

@@ -1,3 +1,4 @@
+use crate::tools;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -6,7 +7,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use tokio::process::Command;
 
 #[derive(Clone, Deserialize)]
 pub struct Model {
@@ -120,7 +120,7 @@ impl Model {
             })
             .await?;
         }
-        let output = Command::new("curl")
+        let output = tools::command("curl")
             .args([
                 "--disable",
                 "--fail",

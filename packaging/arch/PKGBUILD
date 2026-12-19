@@ -1,0 +1,22 @@
+pkgname=splitr
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native desktop application for music source separation'
+arch=('x86_64')
+url='https://github.com/biotest052/Splitr'
+license=('GPL-3.0-only')
+depends=('curl' 'ffmpeg' 'sqlite' 'uv' 'gcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader')
+makedepends=('rustup' 'pkgconf' 'git')
+optdepends=('nvidia-utils: CUDA detection and acceleration on compatible NVIDIA drivers')
+options=('!debug')
+
+build() {
+  cd "$startdir/../.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --locked --release -p splitr
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/splitr" "$pkgdir/usr/bin/splitr"
+  install -Dm644 "$startdir/splitr.desktop" "$pkgdir/usr/share/applications/splitr.desktop"
+  install -Dm644 "$startdir/../../resources/fonts/ibm-plex-sans/license.txt" "$pkgdir/usr/share/licenses/splitr/ibm-plex-sans.txt"
+}

@@ -1,6 +1,7 @@
 use gpui::{Context, Div, ExternalPaths, Stateful, Window, div, prelude::*, px, rgb};
 use splitr_core::separation::Stage;
 use splitr_core::settings::Format;
+use splitr_core::worker::SetupStage;
 
 use crate::app::{Desktop, InputStatus, JobFilter, JobStatus, Page, filename};
 
@@ -243,7 +244,9 @@ impl Desktop {
                 )),
             );
 
-        let ready = model.is_some()
+        let needs_setup = !self.worker_ready || self.installed.is_empty();
+        let ready = self.worker_ready
+            && model.is_some()
             && self
                 .inputs
                 .iter()
@@ -259,8 +262,8 @@ impl Desktop {
                         .on_click(cx.listener(|this, _, _, cx| this.queue_inputs(cx))),
                 )
             })
-            .when(!ready, |row| {
-                row.child(muted("Add readable audio and install a model to start."))
+            .when(!ready && !needs_setup, |row| {
+                row.child(muted("Add readable audio to start."))
             })
             .when(self.playback.is_some(), |row| {
                 row.child(
@@ -287,6 +290,9 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_5()
+            .when(needs_setup || self.setup_stage.is_some(), |page| {
+                page.child(self.setup_card(cx))
+            })
             .child(dropzone)
             .when(!self.inputs.is_empty(), |page| page.child(inputs))
             .child(section("Model").child(model_card))
@@ -295,6 +301,74 @@ impl Desktop {
             })
             .child(section("Output").child(self.output_settings(cx)))
             .child(actions)
+    }
+
+    fn setup_card(&self, cx: &mut Context<Self>) -> Div {
+        let content = match self.setup_stage {
+            Some(SetupStage::Checking) => "Checking the separation engine…",
+            Some(SetupStage::InstallingTools) => "Installing Windows audio and storage tools…",
+            Some(SetupStage::InstallingPython) => "Installing Python for the separation engine…",
+            Some(SetupStage::InstallingGpu) => "Installing the NVIDIA separation engine…",
+            Some(SetupStage::InstallingCpu) => "Installing the CPU separation engine…",
+            Some(SetupStage::DownloadingModel) => "Downloading and verifying Kim Vocal 2…",
+            None if self.setup_error.as_ref().is_some_and(|error| {
+                error.contains("offline mode")
+                    || error.contains("Could not resolve host")
+                    || error.contains("failed to lookup address")
+            }) =>
+            {
+                "Setup needs an internet connection. Connect and try again."
+            }
+            None if self.setup_error.is_some() => {
+                "Setup could not finish. Copy the details for troubleshooting."
+            }
+            None => {
+                "Install the separation engine and Kim Vocal 2. First-time setup requires internet access."
+            }
+        };
+        card()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("First-time setup"),
+            )
+            .child(muted(content))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(self.setup_stage.is_some(), |row| {
+                        row.child(
+                            button("cancel-setup", "Cancel setup", false)
+                                .on_click(cx.listener(|this, _, _, _| this.cancel_setup())),
+                        )
+                    })
+                    .when(
+                        self.setup_stage.is_none() && self.installing.is_none(),
+                        |row| {
+                            row.child(
+                                button("setup-separation", "Set up separation", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.setup_separation(cx)),
+                                ),
+                            )
+                        },
+                    )
+                    .when_some(self.setup_error.clone(), |row, details| {
+                        row.child(
+                            button("copy-setup-details", "Copy details", false).on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        details.clone(),
+                                    ));
+                                },
+                            ),
+                        )
+                    }),
+            )
     }
 
     fn output_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -426,26 +500,37 @@ impl Desktop {
                                     ),
                                 )
                             })
-                            .when(!installed && self.installing.is_none(), |row| {
-                                row.child(
-                                    button(
-                                        format!("download-{}", download.id),
-                                        "Download model",
-                                        true,
+                            .when(
+                                !installed
+                                    && self.installing.is_none()
+                                    && self.setup_stage.is_none(),
+                                |row| {
+                                    row.child(
+                                        button(
+                                            format!("download-{}", download.id),
+                                            "Download model",
+                                            true,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.install(download.clone(), None, cx)
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.install(download.clone(), None, cx)
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button(format!("import-{}", import.id), "Import ONNX", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.import_model(import.clone(), cx)
-                                        })),
-                                )
-                            }),
+                                    .child(
+                                        button(
+                                            format!("import-{}", import.id),
+                                            "Import ONNX",
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.import_model(import.clone(), cx)
+                                            }),
+                                        ),
+                                    )
+                                },
+                            ),
                     ),
             );
         }

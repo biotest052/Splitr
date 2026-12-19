@@ -5,6 +5,7 @@ use splitr_core::{
     models::{self, Model},
     separation::{self, Stage},
     settings::Settings,
+    worker::{self, SetupStage},
 };
 use std::path::{Path, PathBuf};
 use tokio::{
@@ -79,6 +80,10 @@ pub struct Desktop {
     pub job_filter: JobFilter,
     pub installing: Option<String>,
     pub download_abort: Option<tokio::task::AbortHandle>,
+    pub worker_ready: bool,
+    pub setup_stage: Option<SetupStage>,
+    pub setup_error: Option<String>,
+    setup_abort: Option<tokio::task::AbortHandle>,
     pub notice: Option<String>,
     pub playback: Option<tokio::process::Child>,
     runtime: Handle,
@@ -120,6 +125,32 @@ impl Desktop {
             }
         })
         .detach();
+        if splitr_core::tools::find("sqlite3").is_some() {
+            Self::load_history(&runtime, cx);
+        }
+        Self {
+            page: Page::Separate,
+            settings,
+            inputs: Vec::new(),
+            catalog,
+            installed: Vec::new(),
+            selected: None,
+            jobs: Vec::new(),
+            job_filter: JobFilter::Queue,
+            installing: None,
+            download_abort: None,
+            worker_ready: worker::is_ready(),
+            setup_stage: None,
+            setup_error: None,
+            setup_abort: None,
+            notice,
+            playback: None,
+            runtime,
+            serial: 0,
+        }
+    }
+
+    fn load_history(runtime: &Handle, cx: &mut Context<Self>) {
         let history = runtime.spawn(async { history::load(&history::database_path()?).await });
         cx.spawn(async move |entity, cx| {
             let result = history.await;
@@ -135,21 +166,74 @@ impl Desktop {
             });
         })
         .detach();
-        Self {
-            page: Page::Separate,
-            settings,
-            inputs: Vec::new(),
-            catalog,
-            installed: Vec::new(),
-            selected: None,
-            jobs: Vec::new(),
-            job_filter: JobFilter::Queue,
-            installing: None,
-            download_abort: None,
-            notice,
-            playback: None,
-            runtime,
-            serial: 0,
+    }
+
+    pub fn setup_separation(&mut self, cx: &mut Context<Self>) {
+        if self.setup_stage.is_some() || self.installing.is_some() {
+            return;
+        }
+        let Some(model) = self.catalog.first().cloned() else {
+            self.notice = Some("The starter model is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let load_history = splitr_core::tools::find("sqlite3").is_none();
+        let id = model.id.clone();
+        self.setup_stage = Some(SetupStage::Checking);
+        self.setup_error = None;
+        self.notice = None;
+        let (stages, mut progress) = mpsc::unbounded_channel();
+        let work = self.runtime.spawn(async move {
+            worker::setup_starter(&model, |stage| {
+                let _ = stages.send(stage);
+            })
+            .await
+        });
+        self.setup_abort = Some(work.abort_handle());
+        cx.spawn(async move |entity, cx| {
+            while let Some(stage) = progress.recv().await {
+                let _ = entity.update(cx, |this, cx| {
+                    this.setup_stage = Some(stage);
+                    cx.notify();
+                });
+            }
+            let result = work.await;
+            let _ = entity.update(cx, |this, cx| {
+                this.setup_abort = None;
+                this.setup_stage = None;
+                this.worker_ready = worker::is_ready();
+                if load_history && splitr_core::tools::find("sqlite3").is_some() {
+                    Self::load_history(&this.runtime, cx);
+                }
+                match result {
+                    Ok(Ok(())) => {
+                        if !this.installed.contains(&id) {
+                            this.installed.push(id.clone());
+                        }
+                        if this.selected.is_none() {
+                            this.selected = Some(id);
+                        }
+                        this.notice = Some("Separation is ready.".into());
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(error = %format_args!("{error:#}"), "Separation setup failed");
+                        this.setup_error = Some(format!("{error:#}"));
+                    }
+                    Err(error) if error.is_cancelled() => {
+                        this.notice = Some("Setup cancelled. You can try again when ready.".into());
+                    }
+                    Err(error) => this.setup_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn cancel_setup(&mut self) {
+        if let Some(setup) = &self.setup_abort {
+            setup.abort();
         }
     }
 
@@ -245,6 +329,13 @@ impl Desktop {
     }
 
     pub fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if splitr_core::tools::find("ffprobe").is_none() {
+            self.notice = Some(
+                "Run first-time setup to install the audio tools, then add your files.".into(),
+            );
+            cx.notify();
+            return;
+        }
         for path in paths {
             if self.inputs.iter().any(|input| input.path == path) {
                 continue;
@@ -321,7 +412,7 @@ impl Desktop {
     }
 
     pub fn install(&mut self, model: Model, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.installing.is_some() {
+        if self.installing.is_some() || self.setup_stage.is_some() {
             return;
         }
         self.installing = Some(model.id.clone());
@@ -393,6 +484,11 @@ impl Desktop {
     }
 
     pub fn repeat(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.worker_ready {
+            self.page = Page::Separate;
+            cx.notify();
+            return;
+        }
         if let Some(job) = self.jobs.iter().find(|job| job.id == id) {
             self.queue(job.input.clone(), job.model.clone(), job.settings.clone());
             self.start_next(cx);
@@ -475,7 +571,7 @@ impl Desktop {
     pub fn preview(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.playback = None;
         let _runtime = self.runtime.enter();
-        match tokio::process::Command::new("ffplay")
+        match splitr_core::tools::command("ffplay")
             .args(["-nodisp", "-autoexit", "-loglevel", "error", "-i"])
             .arg(path)
             .stdin(std::process::Stdio::null())
