@@ -514,6 +514,9 @@ impl Desktop {
                 JobStatus::Running(_) if job.cancel_requested => "Cancelling…".into(),
                 JobStatus::Running(Stage::Preparing) => "Preparing audio and model…".into(),
                 JobStatus::Running(Stage::Separating) => "Separating audio…".into(),
+                JobStatus::Running(Stage::RetryingOnCpu) => {
+                    "GPU unavailable · retrying on CPU…".into()
+                }
                 JobStatus::Running(Stage::CheckingOutput) => "Checking exported stems…".into(),
                 JobStatus::Completed(_) => "Completed".into(),
                 JobStatus::Failed(error) => format!(
