@@ -1,4 +1,4 @@
-use crate::tools;
+use crate::{tools, worker};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -17,8 +17,13 @@ pub struct Model {
     pub filename: String,
     pub download_size: String,
     pub source: String,
+    #[serde(default)]
     pub download: String,
+    #[serde(default)]
     pub sha256: String,
+    #[serde(default)]
+    pub worker_files: Vec<String>,
+    pub config_download: Option<String>,
     pub license: String,
     pub vocals_sdr: Option<Benchmark>,
     pub instrumental_sdr: Option<Benchmark>,
@@ -47,14 +52,20 @@ pub fn catalog() -> Result<Vec<Model>> {
         "Unsupported model catalog version"
     );
     for model in &catalog.models {
+        let basename = |name: &str| Path::new(name).file_name().is_some_and(|file| file == name);
         ensure!(
-            Path::new(&model.filename)
-                .file_name()
-                .is_some_and(|name| name == model.filename.as_str())
-                && model.filename.ends_with(".onnx")
-                && model.download.starts_with("https://")
-                && model.sha256.len() == 64
-                && model.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            basename(&model.filename)
+                && basename(&model.id)
+                && model.worker_files.iter().all(|name| basename(name))
+                && (model.is_worker_model() || model.filename.ends_with(".onnx"))
+                && (model.download.is_empty() && model.is_worker_model()
+                    || model.download.starts_with("https://")
+                        && model.sha256.len() == 64
+                        && model.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                && model
+                    .config_download
+                    .as_ref()
+                    .is_none_or(|url| url.starts_with("https://") && model.worker_files.len() == 2),
             "Invalid catalog model {}",
             model.id
         );
@@ -69,8 +80,153 @@ pub fn model_directory() -> Result<PathBuf> {
 }
 
 impl Model {
+    pub fn is_worker_model(&self) -> bool {
+        !self.worker_files.is_empty()
+    }
+
+    pub fn is_demucs(&self) -> bool {
+        self.filename.ends_with(".yaml")
+    }
+
+    pub fn directory(&self) -> Result<PathBuf> {
+        let directory = model_directory()?;
+        Ok(if self.is_worker_model() {
+            directory.join(&self.id)
+        } else {
+            directory
+        })
+    }
+
     pub fn path(&self) -> Result<PathBuf> {
-        Ok(model_directory()?.join(&self.filename))
+        Ok(self.directory()?.join(&self.filename))
+    }
+
+    pub fn verify_installation(&self) -> Result<()> {
+        if self.is_worker_model() {
+            self.verify_worker_files(&self.directory()?)
+        } else {
+            self.verify(&self.path()?)
+        }
+    }
+
+    fn verify_worker_files(&self, directory: &Path) -> Result<()> {
+        for name in &self.worker_files {
+            let path = directory.join(name);
+            let metadata = path
+                .symlink_metadata()
+                .with_context(|| format!("Missing model file {name}"))?;
+            ensure!(metadata.file_type().is_file(), "Invalid model file {name}");
+            let length = metadata.len();
+            if name.ends_with(".yaml") {
+                ensure!(
+                    (1..=1_000_000).contains(&length),
+                    "Invalid configuration size for {name}"
+                );
+            } else {
+                ensure!(
+                    (1_000_000..=2_000_000_000).contains(&length),
+                    "Invalid checkpoint size for {name}"
+                );
+                let mut header = [0; 2];
+                fs::File::open(&path)?.read_exact(&mut header)?;
+                ensure!(
+                    header == *b"PK" || header[0] == 0x80,
+                    "Invalid checkpoint format for {name}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn install_worker_model(&self) -> Result<()> {
+        let root = model_directory()?;
+        fs::create_dir_all(&root)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".model-")
+            .tempdir_in(&root)?;
+        if let Some(config_url) = &self.config_download {
+            let config = self
+                .worker_files
+                .iter()
+                .find(|name| name.ends_with(".yaml"))
+                .context("Missing model configuration name")?;
+            self.download_asset(
+                &self.download,
+                &staging.path().join(&self.filename),
+                "1000000000",
+            )
+            .await?;
+            self.verify(&staging.path().join(&self.filename))?;
+            self.download_asset(config_url, &staging.path().join(config), "1000000")
+                .await?;
+            let manifest = serde_json::json!({
+                "vr_download_list": {}, "mdx_download_list": {}, "mdx_download_vip_list": {},
+                "demucs_download_list": {}, "mdx23c_download_list": {}, "mdx23c_download_vip_list": {},
+                "roformer_download_list": { "Roformer Model: Gabox FV10": { (&self.filename): config } }
+            });
+            fs::write(
+                staging.path().join("download_checks.json"),
+                serde_json::to_vec(&manifest)?,
+            )?;
+        }
+        let output = tools::command_path(worker::executable()?)
+            .args([
+                "--download_model_only",
+                "--model_filename",
+                &self.filename,
+                "--model_file_dir",
+            ])
+            .arg(staging.path())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .context("Could not start the model downloader")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail = stderr.len().saturating_sub(2200);
+            anyhow::bail!(
+                "Model installation failed: {}",
+                &stderr[stderr.ceil_char_boundary(tail)..]
+            );
+        }
+        self.verify_worker_files(staging.path())?;
+        let destination = self.directory()?;
+        ensure!(
+            !destination.exists(),
+            "A model installation already exists for {}",
+            self.name
+        );
+        fs::rename(staging.path(), destination)?;
+        Ok(())
+    }
+
+    async fn download_asset(&self, url: &str, path: &Path, max_size: &str) -> Result<()> {
+        let output = tools::command("curl")
+            .args([
+                "--disable",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-filesize",
+                max_size,
+                "--output",
+            ])
+            .arg(path)
+            .arg(url)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        ensure!(
+            output.status.success(),
+            "Download failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
     }
 
     pub fn verify(&self, path: &Path) -> Result<()> {
@@ -80,7 +236,12 @@ impl Model {
         );
         let mut input = fs::File::open(path)?;
         ensure!(
-            input.metadata()?.len() <= 80_000_000,
+            input.metadata()?.len()
+                <= if self.is_worker_model() {
+                    1_000_000_000
+                } else {
+                    80_000_000
+                },
             "Model exceeds expected size"
         );
         let mut digest = Sha256::new();
@@ -105,6 +266,21 @@ impl Model {
     }
 
     pub async fn install(&self, local: Option<PathBuf>) -> Result<()> {
+        self.install_with_progress(local, |_| {}).await
+    }
+
+    pub(crate) async fn install_with_progress(
+        &self,
+        local: Option<PathBuf>,
+        mut report: impl FnMut(InstallProgress),
+    ) -> Result<()> {
+        if self.is_worker_model() {
+            ensure!(
+                local.is_none(),
+                "This model requires its catalog configuration and weights"
+            );
+            return self.install_worker_model().await;
+        }
         let destination = self.path()?;
         let directory = model_directory()?;
         fs::create_dir_all(&directory)?;
@@ -120,7 +296,8 @@ impl Model {
             })
             .await?;
         }
-        let output = tools::command("curl")
+        let mut command = tools::command("curl");
+        command
             .args([
                 "--disable",
                 "--fail",
@@ -138,16 +315,38 @@ impl Model {
             .arg(staging.path())
             .arg(&self.download)
             .kill_on_drop(true)
-            .output()
-            .await
-            .context("Install curl to download models")?;
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let child = command.spawn().context("Install curl to download models")?;
+        let request = child.wait_with_output();
+        tokio::pin!(request);
+        let mut timer = tokio::time::interval(std::time::Duration::from_millis(250));
+        let mut last_bytes = 0;
+        let output = loop {
+            tokio::select! {
+                result = &mut request => break result?,
+                _ = timer.tick() => {
+                    let bytes = staging.as_file().metadata()?.len();
+                    if bytes != last_bytes {
+                        last_bytes = bytes;
+                        report(InstallProgress::Downloading(bytes));
+                    }
+                }
+            }
+        };
         ensure!(
             output.status.success(),
             "Download failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        report(InstallProgress::Verifying);
         self.verify(staging.path())?;
         staging.persist_noclobber(destination)?;
         Ok(())
     }
+}
+
+pub(crate) enum InstallProgress {
+    Downloading(u64),
+    Verifying,
 }

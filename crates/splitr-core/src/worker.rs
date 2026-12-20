@@ -1,4 +1,7 @@
-use crate::{models::Model, tools};
+use crate::{
+    models::{InstallProgress, Model},
+    tools,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -18,7 +21,8 @@ pub enum SetupStage {
     InstallingPython,
     InstallingGpu,
     InstallingCpu,
-    DownloadingModel,
+    DownloadingModel(u64),
+    VerifyingModel,
 }
 
 #[derive(Clone, Copy)]
@@ -65,12 +69,23 @@ pub async fn setup_starter(model: &Model, mut report_stage: impl FnMut(SetupStag
     setup(&mut report_stage).await?;
     let path = model.path()?;
     match path.symlink_metadata() {
-        Ok(_) => model
-            .verify(&path)
-            .context("The existing starter checkpoint could not be verified"),
+        Ok(_) => {
+            report_stage(SetupStage::VerifyingModel);
+            model
+                .verify(&path)
+                .context("The existing starter checkpoint could not be verified")
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            report_stage(SetupStage::DownloadingModel);
-            match model.install(None).await {
+            report_stage(SetupStage::DownloadingModel(0));
+            let installation = model
+                .install_with_progress(None, |progress| {
+                    report_stage(match progress {
+                        InstallProgress::Downloading(bytes) => SetupStage::DownloadingModel(bytes),
+                        InstallProgress::Verifying => SetupStage::VerifyingModel,
+                    });
+                })
+                .await;
+            match installation {
                 Ok(()) => Ok(()),
                 Err(_) if model.verify(&path).is_ok() => Ok(()),
                 Err(error) => Err(error),
@@ -212,6 +227,8 @@ async fn install(uv: &Path, root: &Path, profile: Profile) -> Result<()> {
                 torch_backend,
                 "--default-index",
                 "https://pypi.org/simple",
+                "--with",
+                "audioread==3.1.0",
             ])
             .arg(format!("audio-separator[{extra}]=={WORKER_VERSION}"))
             .env("UV_TOOL_DIR", directory.join("tools"))
@@ -277,6 +294,14 @@ mod tests {
         fs::write(
             &uv,
             r#"#!/bin/sh
+with_audioread=false
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--with" ] && [ "$2" = "audioread==3.1.0" ]; then
+    with_audioread=true
+  fi
+  shift
+done
+[ "$with_audioread" = true ] || exit 1
 mkdir -p "$UV_TOOL_BIN_DIR" || exit 1
 printf '#!/bin/sh\n[ "$1" = "--env_info" ]\n' > "$UV_TOOL_BIN_DIR/audio-separator"
 chmod +x "$UV_TOOL_BIN_DIR/audio-separator"

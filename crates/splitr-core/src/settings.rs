@@ -22,10 +22,29 @@ impl Format {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stems {
+    Vocals,
+    Instrumental,
+    #[default]
+    Both,
+}
+
+impl Stems {
+    pub fn labels(self) -> &'static [&'static str] {
+        match self {
+            Self::Vocals => &["Vocals"],
+            Self::Instrumental => &["Instrumental"],
+            Self::Both => &["Vocals", "Instrumental"],
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub format: Format,
+    pub stems: Stems,
     pub output: Option<PathBuf>,
     pub compact_sidebar: bool,
 }

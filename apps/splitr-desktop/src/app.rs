@@ -7,7 +7,10 @@ use splitr_core::{
     settings::Settings,
     worker::{self, SetupStage},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 use tokio::{
     runtime::Handle,
     sync::{mpsc, oneshot},
@@ -83,8 +86,15 @@ pub struct Desktop {
     pub worker_ready: bool,
     pub setup_stage: Option<SetupStage>,
     pub setup_error: Option<String>,
+    pub checking_installation: bool,
+    pub setup_complete: bool,
+    pub setup_steps_done: u8,
+    pub featured_job: Option<u64>,
+    pub show_export_options: bool,
+    pub show_model_picker: bool,
     setup_abort: Option<tokio::task::AbortHandle>,
     pub notice: Option<String>,
+    pub toast: Option<(&'static str, Instant)>,
     pub playback: Option<tokio::process::Child>,
     runtime: Handle,
     serial: u64,
@@ -105,24 +115,24 @@ impl Desktop {
         let verified = runtime.spawn_blocking(move || {
             checks
                 .into_iter()
-                .filter(|model| model.path().and_then(|path| model.verify(&path)).is_ok())
+                .filter(|model| model.verify_installation().is_ok())
                 .map(|model| model.id)
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |entity, cx| {
-            if let Ok(installed) = verified.await {
-                let _ = entity.update(cx, |this, cx| {
-                    if this.selected.is_none() {
-                        this.selected = installed.first().cloned();
+            let installed = verified.await.unwrap_or_default();
+            let _ = entity.update(cx, |this, cx| {
+                this.checking_installation = false;
+                if this.selected.is_none() {
+                    this.selected = installed.first().cloned();
+                }
+                for id in installed {
+                    if !this.installed.contains(&id) {
+                        this.installed.push(id);
                     }
-                    for id in installed {
-                        if !this.installed.contains(&id) {
-                            this.installed.push(id);
-                        }
-                    }
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
         if splitr_core::tools::find("sqlite3").is_some() {
@@ -142,12 +152,45 @@ impl Desktop {
             worker_ready: worker::is_ready(),
             setup_stage: None,
             setup_error: None,
+            checking_installation: true,
+            setup_complete: false,
+            setup_steps_done: 0,
+            featured_job: None,
+            show_export_options: false,
+            show_model_picker: false,
             setup_abort: None,
             notice,
+            toast: None,
             playback: None,
             runtime,
             serial: 0,
         }
+    }
+
+    pub fn copy_with_feedback(
+        &mut self,
+        text: String,
+        confirmation: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        let shown_at = Instant::now();
+        self.toast = Some((confirmation, shown_at));
+        let delay = cx.background_executor().timer(Duration::from_secs(3));
+        cx.spawn(async move |entity, cx| {
+            delay.await;
+            let _ = entity.update(cx, |this, cx| {
+                if this
+                    .toast
+                    .is_some_and(|(_, timestamp)| timestamp == shown_at)
+                {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn load_history(runtime: &Handle, cx: &mut Context<Self>) {
@@ -168,8 +211,21 @@ impl Desktop {
         .detach();
     }
 
+    pub fn needs_setup(&self) -> bool {
+        self.checking_installation
+            || self.setup_complete
+            || !self.worker_ready
+            || self.installed.is_empty()
+    }
+
+    pub fn finish_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup_complete = false;
+        self.page = Page::Separate;
+        cx.notify();
+    }
+
     pub fn setup_separation(&mut self, cx: &mut Context<Self>) {
-        if self.setup_stage.is_some() || self.installing.is_some() {
+        if self.checking_installation || self.setup_stage.is_some() || self.installing.is_some() {
             return;
         }
         let Some(model) = self.catalog.first().cloned() else {
@@ -181,6 +237,7 @@ impl Desktop {
         let id = model.id.clone();
         self.setup_stage = Some(SetupStage::Checking);
         self.setup_error = None;
+        self.setup_steps_done = 0;
         self.notice = None;
         let (stages, mut progress) = mpsc::unbounded_channel();
         let work = self.runtime.spawn(async move {
@@ -194,6 +251,12 @@ impl Desktop {
             while let Some(stage) = progress.recv().await {
                 let _ = entity.update(cx, |this, cx| {
                     this.setup_stage = Some(stage);
+                    this.setup_steps_done = match stage {
+                        SetupStage::Checking | SetupStage::InstallingTools => 0,
+                        SetupStage::InstallingPython | SetupStage::InstallingGpu | SetupStage::InstallingCpu => 1,
+                        SetupStage::DownloadingModel(_) => 2,
+                        SetupStage::VerifyingModel => 3,
+                    };
                     cx.notify();
                 });
             }
@@ -213,7 +276,8 @@ impl Desktop {
                         if this.selected.is_none() {
                             this.selected = Some(id);
                         }
-                        this.notice = Some("Separation is ready.".into());
+                        this.setup_steps_done = 4;
+                        this.setup_complete = true;
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(error = %format_args!("{error:#}"), "Separation setup failed");
@@ -448,6 +512,9 @@ impl Desktop {
     }
 
     pub fn queue_inputs(&mut self, cx: &mut Context<Self>) {
+        if self.needs_setup() {
+            return;
+        }
         let Some(model) = self
             .catalog
             .iter()
@@ -484,7 +551,7 @@ impl Desktop {
     }
 
     pub fn repeat(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.worker_ready {
+        if self.needs_setup() {
             self.page = Page::Separate;
             cx.notify();
             return;
@@ -530,6 +597,7 @@ impl Desktop {
         job.cancel = Some(sender);
         job.status = JobStatus::Running(Stage::Preparing);
         let id = job.id;
+        self.featured_job = Some(id);
         let (input, model, settings) = (job.input.clone(), job.model.clone(), job.settings.clone());
         let (stages, mut progress) = mpsc::unbounded_channel();
         let work = self.runtime.spawn(async move {
@@ -552,7 +620,12 @@ impl Desktop {
                 if let Some(job) = this.jobs.iter_mut().find(|job| job.id == id) {
                     job.cancel = None;
                     job.status = match result {
-                        Ok(Ok(stems)) => JobStatus::Completed(stems),
+                        Ok(Ok(stems)) => {
+                            if let Some(directory) = stems.first().and_then(|path| path.parent()) {
+                                cx.open_with_system(directory);
+                            }
+                            JobStatus::Completed(stems)
+                        }
                         Ok(Err(_)) if job.cancel_requested => JobStatus::Cancelled,
                         Ok(Err(error)) => {
                             tracing::warn!(job = id, error = %error, "Separation failed");

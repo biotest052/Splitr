@@ -14,6 +14,124 @@
       "license": "Upstream checkpoint license unverified",
       "vocals_sdr": null,
       "instrumental_sdr": null
+    },
+    {
+      "id": "kim-mel-roformer",
+      "name": "Kimberley Jensen Vocals",
+      "creator": "Kimberley Jensen",
+      "architecture": "Mel-Band RoFormer",
+      "filename": "vocals_mel_band_roformer.ckpt",
+      "source": "https://huggingface.co/KimberleyJSN/melbandroformer",
+      "download_size": "Size unavailable",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "vocals_mel_band_roformer.ckpt",
+        "vocals_mel_band_roformer.yaml"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null
+    },
+    {
+      "id": "deux-vocals",
+      "name": "Deux Vocals",
+      "creator": "becruily",
+      "architecture": "Mel-Band RoFormer",
+      "filename": "mel_band_roformer_vocals_becruily.ckpt",
+      "source": "https://github.com/nomadkaraoke/python-audio-separator/blob/main/audio_separator/models.json",
+      "download_size": "Size unavailable",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "mel_band_roformer_vocals_becruily.ckpt",
+        "config_mel_band_roformer_vocals_becruily.yaml"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null
+    },
+    {
+      "id": "deux-instrumental",
+      "name": "Deux Instrumental",
+      "creator": "becruily",
+      "architecture": "Mel-Band RoFormer",
+      "filename": "mel_band_roformer_instrumental_becruily.ckpt",
+      "source": "https://github.com/nomadkaraoke/python-audio-separator/blob/main/audio_separator/models.json",
+      "download_size": "Size unavailable",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "mel_band_roformer_instrumental_becruily.ckpt",
+        "config_mel_band_roformer_instrumental_becruily.yaml"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null
+    },
+    {
+      "id": "gabox-fv10",
+      "name": "Gabox Instrumental FV10",
+      "creator": "Gabox",
+      "architecture": "Mel-Band RoFormer",
+      "filename": "mbr_instfv10_gabox.ckpt",
+      "source": "https://huggingface.co/noblebarkrr/mvsepless_resources/commit/6c117f4fb4ce5397946b23dac838f4af4bebfc3f",
+      "download_size": "913 MB",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "mbr_instfv10_gabox.ckpt",
+        "mbr_instfv10_gabox_config.yaml"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null,
+      "download": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/6c117f4fb4ce5397946b23dac838f4af4bebfc3f/mel_band_roformer/mbr_instfv10_gabox.ckpt",
+      "config_download": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/6c117f4fb4ce5397946b23dac838f4af4bebfc3f/mel_band_roformer/mbr_instfv10_gabox_config.yaml",
+      "sha256": "6eb987c3fd93c66adfea2e4284d1da668e80a98f75b6436b4be454780a728182"
+    },
+    {
+      "id": "viperx-1297",
+      "name": "Viperx 1297",
+      "creator": "Viperx",
+      "architecture": "BS-RoFormer",
+      "filename": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+      "source": "https://github.com/TRvlvr/application_data/blob/main/filelists/download_checks.json",
+      "download_size": "Size unavailable",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+        "model_bs_roformer_ep_317_sdr_12.9755.yaml"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null
+    },
+    {
+      "id": "htdemucs",
+      "name": "HTDemucs",
+      "creator": "Meta AI",
+      "architecture": "Hybrid Transformer Demucs",
+      "filename": "htdemucs.yaml",
+      "source": "https://github.com/facebookresearch/demucs#using-pre-trained-models",
+      "download_size": "Size unavailable",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "htdemucs.yaml",
+        "955717e8-8726e21a.th"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null
+    },
+    {
+      "id": "htdemucs-ft",
+      "name": "HTDemucs FT",
+      "creator": "Meta AI",
+      "architecture": "Hybrid Transformer Demucs",
+      "filename": "htdemucs_ft.yaml",
+      "source": "https://github.com/facebookresearch/demucs#using-pre-trained-models",
+      "download_size": "Size unavailable",
+      "license": "Upstream checkpoint license unverified",
+      "worker_files": [
+        "htdemucs_ft.yaml",
+        "f7e0c4bc-ba3fe64a.th",
+        "d12395a8-e57c48e6.th",
+        "92cfc3b6-ef3bcb9c.th",
+        "04573f0d-f3cf25b2.th"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null
     }
   ]
 }

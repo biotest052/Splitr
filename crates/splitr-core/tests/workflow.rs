@@ -121,22 +121,31 @@ async fn real_worker_exports_readable_stems() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("tone.wav");
     tone(&input, "44100", "2", "pcm_s16le");
-    let settings = Settings {
-        output: Some(directory.path().to_owned()),
-        ..Settings::default()
-    };
     let catalog = models::catalog().unwrap();
-    let (_sender, receiver) = tokio::sync::oneshot::channel();
-    let stems = separation::separate(&input, &catalog[0], &settings, receiver, |_| {})
-        .await
-        .unwrap();
-    assert_eq!(stems.len(), 2);
-    for stem in stems {
-        let info = audio::inspect(&stem).await.unwrap();
-        assert_eq!(info.sample_rate, "44100");
-        assert_eq!(info.channels, 2);
-        let duration = info.duration.unwrap().parse::<f64>().unwrap();
-        assert!((duration - 0.25).abs() <= 1.0 / 44100.0);
+    for selection in [
+        splitr_core::settings::Stems::Both,
+        splitr_core::settings::Stems::Vocals,
+        splitr_core::settings::Stems::Instrumental,
+    ] {
+        let settings = Settings {
+            stems: selection,
+            output: Some(directory.path().to_owned()),
+            ..Settings::default()
+        };
+        let (_sender, receiver) = tokio::sync::oneshot::channel();
+        let stems = separation::separate(&input, &catalog[0], &settings, receiver, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(stems.len(), selection.labels().len());
+        for (stem, label) in stems.iter().zip(selection.labels()) {
+            assert_eq!(stem.file_stem().unwrap(), *label);
+            let info = audio::inspect(stem).await.unwrap();
+            assert_eq!(info.codec_name, "pcm_s16le");
+            assert_eq!(info.sample_rate, "44100");
+            assert_eq!(info.channels, 2);
+            let duration = info.duration.unwrap().parse::<f64>().unwrap();
+            assert!((duration - 0.25).abs() <= 1.0 / 44100.0);
+        }
     }
 }
 
