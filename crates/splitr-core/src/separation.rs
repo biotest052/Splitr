@@ -1,7 +1,7 @@
 use crate::{
     audio,
     models::Model,
-    settings::{Format, Settings, Stems},
+    settings::{Format, Preset, Settings, Stems},
     tools, worker,
 };
 use anyhow::{Context, Result};
@@ -16,25 +16,101 @@ use tokio::{io::AsyncReadExt, sync::oneshot};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Preparing,
-    Separating,
+    /// Starting the worker for the model at this index.
+    Separating(usize),
     ProcessingChunks(u8),
-    WritingOutput,
     RetryingOnCpu,
+    WritingOutput,
     CheckingOutput,
 }
 
+pub struct Request<'a> {
+    pub input: &'a Path,
+    /// More than one model is an ensemble: their stems are averaged.
+    pub models: &'a [Model],
+    pub settings: &'a Settings,
+    /// Only separate this many seconds starting here.
+    pub excerpt: Option<(f64, f64)>,
+}
+
+pub struct Separated {
+    pub files: Vec<PathBuf>,
+    pub labels: Vec<String>,
+    /// Largest resident memory the worker reached, where it can be measured.
+    pub peak_memory: Option<u64>,
+}
+
+/// Stems that a request will export.
+fn requested_stems(models: &[Model], stems: Stems) -> Result<Vec<&'static str>> {
+    let first = models.first().context("Choose a model")?;
+    Ok(match stems {
+        Stems::Vocals => vec!["Vocals"],
+        Stems::Instrumental => vec!["Instrumental"],
+        Stems::Both => vec!["Vocals", "Instrumental"],
+        Stems::All => {
+            anyhow::ensure!(
+                models.iter().all(|model| model.stems() == first.stems()),
+                "To export every stem, combine only models with the same stems"
+            );
+            first.stems().to_vec()
+        }
+    })
+}
+
+/// The stem file name from the user's template, safe to use as one path component.
+fn file_name(template: &str, song: &str, stem: &str, model: &str) -> String {
+    let mut name: String = template
+        .replace("{song}", song)
+        .replace("{stem}", stem)
+        .replace("{model}", model)
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    name = shorten(name.trim().trim_start_matches('.'), 180);
+    // Every stem needs its own file.
+    if !template.contains("{stem}") {
+        name = if name.is_empty() {
+            stem.into()
+        } else {
+            format!("{name} - {stem}")
+        };
+    }
+    name
+}
+
+fn shorten(text: &str, bytes: usize) -> String {
+    let mut end = text.len().min(bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 pub async fn separate(
-    input: &Path,
-    model: &Model,
-    settings: &Settings,
+    request: Request<'_>,
     mut cancel: oneshot::Receiver<()>,
     mut report_stage: impl FnMut(Stage),
-) -> Result<Vec<PathBuf>> {
+) -> Result<Separated> {
     let backend = async {
+        let Request {
+            input,
+            models,
+            settings,
+            excerpt,
+        } = request;
         report_stage(Stage::Preparing);
-        model
-            .verify_installation()
-            .context("Install a verified checkpoint in Models")?;
+        let stems = requested_stems(models, settings.stems)?;
+        for model in models {
+            model
+                .verify_installation()
+                .context("Install a verified checkpoint in Models")?;
+        }
         let input = input
             .canonicalize()
             .context("Input audio is no longer available")?;
@@ -45,74 +121,122 @@ pub async fn separate(
             .or_else(|| input.parent())
             .context("Choose an output folder")?;
         fs::create_dir_all(output)?;
-        if let Some(duration) = metadata
-            .duration
-            .as_deref()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-        {
+        if let Some(duration) = metadata.seconds() {
             let available =
                 free_space(output).context("Could not check free space in the output folder")?;
-            let streams = if model.is_demucs() { 6.0 } else { 4.0 };
-            let estimated = (duration * 44100.0 * 2.0 * 4.0 * streams).ceil() as u64;
+            // stems on disk at once, per model
+            let streams: usize = models.iter().map(|m| m.stems().len() + 2).sum();
+            let estimated = (duration * 44100.0 * 2.0 * 4.0 * streams as f64).ceil() as u64;
             anyhow::ensure!(
                 available >= estimated,
                 "There is insufficient free space in the output folder"
             );
         }
-        let checkpoint_directory = model.directory()?;
-        let executable = worker::executable()?;
-        let worker = Worker {
-            executable: executable.as_os_str(),
-            input: &input,
-            filename: &model.filename,
-            checkpoint_directory: &checkpoint_directory,
-            format: "wav",
-            demucs: model.is_demucs(),
-            single_stem: (settings.stems == Stems::Vocals
-                && (model.is_demucs() || !model.is_worker_model()))
-            .then_some("Vocals")
-            .or_else(|| {
-                (settings.stems == Stems::Instrumental && !model.is_worker_model())
-                    .then_some("Instrumental")
-            }),
+        let scratch = tempfile::Builder::new()
+            .prefix(".splitr-work-")
+            .tempdir_in(output)?;
+        // The worker writes stems at the input's bit depth, so raise it first.
+        let source = if excerpt.is_some() || settings.format.is_high_resolution() {
+            let prepared = scratch.path().join("source.wav");
+            let mut ffmpeg = quiet_ffmpeg();
+            if let Some((start, length)) = excerpt {
+                ffmpeg.args(["-ss", &start.to_string(), "-t", &length.to_string()]);
+            }
+            ffmpeg
+                .arg("-i")
+                .arg(&input)
+                .args(["-map", "0:a:0", "-c:a"])
+                .arg(if settings.format.is_high_resolution() {
+                    "pcm_f32le"
+                } else {
+                    "pcm_s16le"
+                })
+                .arg(&prepared);
+            run_ffmpeg(ffmpeg).await?;
+            prepared
+        } else {
+            input.clone()
         };
-        let staging = worker.run(output, &mut report_stage).await?;
-        let title = input
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Audio")
-            .chars()
-            .scan(0, |bytes, character| {
-                *bytes += character.len_utf8();
-                (*bytes <= 140).then_some(character)
-            })
-            .collect::<String>();
-        let suffix = staging
+        let executable = worker::executable()?;
+        let mut produced = Vec::new();
+        let mut peak_memory = None;
+        for (index, model) in models.iter().enumerate() {
+            report_stage(Stage::Separating(index));
+            let checkpoint_directory = model.directory()?;
+            let single = models.len() == 1 && (model.is_demucs() || !model.is_worker_model());
+            let mut arguments = preset_arguments(model, settings.preset);
+            if settings.format.is_high_resolution() {
+                arguments.push("--use_soundfile".into());
+            }
+            let worker = Worker {
+                executable: executable.as_os_str(),
+                input: &source,
+                filename: &model.filename,
+                checkpoint_directory: &checkpoint_directory,
+                format: "wav",
+                stems: model.stems(),
+                single_stem: match settings.stems {
+                    Stems::Vocals if single => Some("Vocals"),
+                    Stems::Instrumental if single && !model.is_demucs() => Some("Instrumental"),
+                    _ => None,
+                },
+                arguments,
+            };
+            let finished = worker.run(scratch.path(), &mut report_stage).await?;
+            peak_memory = peak_memory.max(finished.peak_memory);
+            produced.push((finished.directory, model));
+        }
+
+        let song = shorten(
+            input
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Audio"),
+            140,
+        );
+        let model_name = models
+            .iter()
+            .map(|model| model.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let suffix = scratch
             .path()
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(|name| name.strip_prefix(".splitr-work-"))
             .context("Could not name the output folder")?;
-        let destination = output.join(format!("{title} - Stems - {suffix}"));
-        let pending = staging.path().join("export");
+        let destination = output.join(format!("{song} - Stems - {suffix}"));
+        let pending = scratch.path().join("export");
         fs::create_dir(&pending)?;
         report_stage(Stage::WritingOutput);
         let mut names = Vec::new();
-        for &stem in settings.stems.labels() {
-            let inputs = if model.is_demucs() && stem == "Instrumental" {
-                &["Bass", "Drums", "Other"][..]
-            } else {
-                std::slice::from_ref(&stem)
-            };
-            let name = format!("{stem}.{}", settings.format.extension());
-            encode_stem(
-                staging.path(),
-                inputs,
-                &pending.join(&name),
-                settings.format,
-            )
-            .await?;
+        for &stem in &stems {
+            // For each model, the files that add up to this stem.
+            let parts: Vec<Vec<PathBuf>> = produced
+                .iter()
+                .map(|(directory, model)| {
+                    let wanted: Vec<&str> = if stem == "Instrumental" && model.is_demucs() {
+                        model
+                            .stems()
+                            .iter()
+                            .copied()
+                            .filter(|&s| s != "Vocals")
+                            .collect()
+                    } else {
+                        vec![stem]
+                    };
+                    wanted
+                        .iter()
+                        .map(|name| directory.path().join(format!("{name}.wav")))
+                        .collect()
+                })
+                .collect();
+            let name = format!(
+                "{}.{}",
+                file_name(&settings.template, &song, stem, &model_name),
+                settings.format.extension()
+            );
+            encode_stem(&parts, &pending.join(&name), settings.format).await?;
             names.push(name);
         }
         report_stage(Stage::CheckingOutput);
@@ -123,7 +247,11 @@ pub async fn separate(
         }
         anyhow::ensure!(!destination.exists(), "The export folder already exists");
         fs::rename(pending, &destination).context("Could not publish the exported stems")?;
-        Ok(names.iter().map(|name| destination.join(name)).collect())
+        Ok(Separated {
+            files: names.iter().map(|name| destination.join(name)).collect(),
+            labels: stems.iter().map(|&stem| stem.to_owned()).collect(),
+            peak_memory,
+        })
     };
     tokio::select! {
         biased;
@@ -132,32 +260,27 @@ pub async fn separate(
     }
 }
 
-async fn encode_stem(
-    directory: &Path,
-    stems: &[&str],
-    output: &Path,
-    format: Format,
-) -> Result<()> {
+fn preset_arguments(model: &Model, preset: Preset) -> Vec<String> {
+    let (flag, value) = match preset {
+        Preset::Balanced => return Vec::new(),
+        Preset::Fast if model.is_demucs() => ("--demucs_shifts", "1"),
+        Preset::Best if model.is_demucs() => ("--demucs_shifts", "5"),
+        Preset::Fast if model.filename.ends_with(".onnx") => ("--mdx_overlap", "0.1"),
+        Preset::Best if model.filename.ends_with(".onnx") => ("--mdx_overlap", "0.6"),
+        Preset::Fast => ("--mdxc_overlap", "2"),
+        Preset::Best => ("--mdxc_overlap", "16"),
+    };
+    vec![flag.into(), value.into()]
+}
+
+fn quiet_ffmpeg() -> tokio::process::Command {
     let mut ffmpeg = tools::command("ffmpeg");
     ffmpeg.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    for stem in stems {
-        ffmpeg.arg("-i").arg(directory.join(format!("{stem}.wav")));
-    }
-    if stems.len() > 1 {
-        ffmpeg.args([
-            "-filter_complex",
-            "amix=inputs=3:normalize=0:dropout_transition=0",
-        ]);
-    }
-    ffmpeg.args([
-        "-c:a",
-        match format {
-            Format::Wav => "pcm_s16le",
-            Format::Flac => "flac",
-        },
-    ]);
+    ffmpeg
+}
+
+async fn run_ffmpeg(mut ffmpeg: tokio::process::Command) -> Result<()> {
     let result = ffmpeg
-        .arg(output)
         .kill_on_drop(true)
         .output()
         .await
@@ -168,6 +291,35 @@ async fn encode_stem(
         String::from_utf8_lossy(&result.stderr)
     );
     Ok(())
+}
+
+/// Adds the files within each model's group, then averages the groups.
+async fn encode_stem(parts: &[Vec<PathBuf>], output: &Path, format: Format) -> Result<()> {
+    let mut ffmpeg = quiet_ffmpeg();
+    for file in parts.iter().flatten() {
+        ffmpeg.arg("-i").arg(file);
+    }
+    if parts.iter().map(Vec::len).sum::<usize>() > 1 {
+        let mut filter = String::new();
+        let mut input = 0;
+        for (group, files) in parts.iter().enumerate() {
+            for _ in files {
+                filter += &format!("[{input}:a]");
+                input += 1;
+            }
+            filter += &format!(
+                "amix=inputs={}:normalize=0:dropout_transition=0[g{group}];",
+                files.len()
+            );
+        }
+        for group in 0..parts.len() {
+            filter += &format!("[g{group}]");
+        }
+        filter += &format!("amix=inputs={}:dropout_transition=0[out]", parts.len());
+        ffmpeg.args(["-filter_complex", &filter, "-map", "[out]"]);
+    }
+    ffmpeg.args(format.encoder()).arg(output);
+    run_ffmpeg(ffmpeg).await
 }
 
 #[cfg(unix)]
@@ -205,21 +357,36 @@ struct Worker<'a> {
     filename: &'a str,
     checkpoint_directory: &'a Path,
     format: &'a str,
-    demucs: bool,
+    stems: &'a [&'a str],
     single_stem: Option<&'a str>,
+    arguments: Vec<String>,
+}
+
+struct Attempt {
+    directory: tempfile::TempDir,
+    status: ExitStatus,
+    diagnostics: String,
+    peak_memory: Option<u64>,
+}
+
+/// High-water mark of the process's resident memory (Linux only).
+fn resident_peak(process: Option<u32>) -> Option<u64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let status = fs::read_to_string(format!("/proc/{}/status", process?)).ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
 }
 
 impl Worker<'_> {
-    async fn run(
-        &self,
-        output: &Path,
-        report_stage: &mut impl FnMut(Stage),
-    ) -> Result<tempfile::TempDir> {
-        report_stage(Stage::Separating);
-        let (staging, status, diagnostics) = self.attempt(output, false, report_stage).await?;
-        if status.success() {
-            return Ok(staging);
+    async fn run(&self, output: &Path, report_stage: &mut impl FnMut(Stage)) -> Result<Attempt> {
+        let first = self.attempt(output, false, report_stage).await?;
+        if first.status.success() {
+            return Ok(first);
         }
+        let status = first.status;
+        let diagnostics = first.diagnostics.clone();
         if !is_cuda_failure(&diagnostics) {
             anyhow::bail!(
                 "The inference worker failed ({status}). {}",
@@ -227,17 +394,17 @@ impl Worker<'_> {
             );
         }
 
-        drop(staging);
+        drop(first);
         report_stage(Stage::RetryingOnCpu);
-        let (staging, cpu_status, cpu_diagnostics) =
-            self.attempt(output, true, report_stage).await?;
+        let second = self.attempt(output, true, report_stage).await?;
         anyhow::ensure!(
-            cpu_status.success(),
-            "GPU inference failed ({status}). {}\nCPU retry failed ({cpu_status}). {}",
+            second.status.success(),
+            "GPU inference failed ({status}). {}\nCPU retry failed ({}). {}",
             diagnostic_tail(&diagnostics),
-            diagnostic_tail(&cpu_diagnostics),
+            second.status,
+            diagnostic_tail(&second.diagnostics),
         );
-        Ok(staging)
+        Ok(second)
     }
 
     async fn attempt(
@@ -245,9 +412,9 @@ impl Worker<'_> {
         output: &Path,
         cpu_only: bool,
         report_stage: &mut impl FnMut(Stage),
-    ) -> Result<(tempfile::TempDir, ExitStatus, String)> {
+    ) -> Result<Attempt> {
         let staging = tempfile::Builder::new()
-            .prefix(".splitr-work-")
+            .prefix(".splitr-model-")
             .tempdir_in(output)?;
         let mut command = tools::command_path(self.executable);
         if let Some(cache) = dirs::cache_dir() {
@@ -259,18 +426,24 @@ impl Worker<'_> {
         if let Some(stem) = self.single_stem {
             command.args(["--single_stem", stem]);
         }
-        let names = if self.demucs {
-            r#"{"Vocals":"Vocals","Bass":"Bass","Drums":"Drums","Other":"Other"}"#
-        } else {
-            r#"{"Vocals":"Vocals","Instrumental":"Instrumental","Other":"Instrumental"}"#
-        };
+        command.args(&self.arguments);
+        let mut names: Vec<String> = self
+            .stems
+            .iter()
+            .map(|stem| format!("\"{stem}\":\"{stem}\""))
+            .collect();
+        // Two-stem models may call their second stem "Other".
+        if self.stems == ["Vocals", "Instrumental"] {
+            names.push("\"Other\":\"Instrumental\"".into());
+        }
         let mut child = command
             .arg(self.input)
             .args(["--model_filename", self.filename, "--model_file_dir"])
             .arg(self.checkpoint_directory)
             .args(["--output_format", self.format, "--output_dir"])
             .arg(staging.path())
-            .args(["--custom_output_names", names])
+            .arg("--custom_output_names")
+            .arg(format!("{{{}}}", names.join(",")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -285,11 +458,13 @@ impl Worker<'_> {
         let mut diagnostics = Vec::new();
         let mut line = Vec::new();
         let mut previous = None;
+        let mut peak_memory = None;
         loop {
             let count = stderr.read(&mut buffer).await?;
             if count == 0 {
                 break;
             }
+            peak_memory = peak_memory.max(resident_peak(child.id()));
             diagnostics.extend_from_slice(&buffer[..count]);
             if diagnostics.len() > 32768 {
                 diagnostics.drain(..diagnostics.len() - 32768);
@@ -313,12 +488,12 @@ impl Worker<'_> {
         {
             report_stage(update);
         }
-        let status = child.wait().await?;
-        Ok((
-            staging,
-            status,
-            String::from_utf8_lossy(&diagnostics).into_owned(),
-        ))
+        Ok(Attempt {
+            directory: staging,
+            status: child.wait().await?,
+            diagnostics: String::from_utf8_lossy(&diagnostics).into_owned(),
+            peak_memory,
+        })
     }
 }
 
@@ -402,14 +577,13 @@ mod tests {
             assert!(status.success());
         }
         let output = directory.path().join("Instrumental.wav");
-        encode_stem(
-            directory.path(),
-            &["Bass", "Drums", "Other"],
-            &output,
-            Format::Wav,
-        )
-        .await
-        .unwrap();
+        let group: Vec<PathBuf> = ["Bass", "Drums", "Other"]
+            .map(|stem| directory.path().join(format!("{stem}.wav")))
+            .into();
+        // Two identical "models" average back to one.
+        encode_stem(&[group.clone(), group], &output, Format::Wav)
+            .await
+            .unwrap();
         let info = audio::inspect(&output).await.unwrap();
         assert_eq!(info.codec_name, "pcm_s16le");
         assert_eq!(info.channels, 2);
@@ -421,6 +595,17 @@ mod tests {
                     .unwrap()
                     .len()
         );
+    }
+
+    #[test]
+    fn templates_stay_inside_the_output_folder() {
+        assert_eq!(file_name("{stem}", "Song", "Vocals", "M"), "Vocals");
+        assert_eq!(
+            file_name("../{song}/{stem}", "a:b", "Vocals", "M"),
+            "_a_b_Vocals"
+        );
+        assert_eq!(file_name("{song}", "Song", "Bass", "M"), "Song - Bass");
+        assert_eq!(file_name("", "Song", "Bass", "M"), "Bass");
     }
 
     #[tokio::test]
@@ -436,8 +621,9 @@ mod tests {
             filename: "model.onnx",
             checkpoint_directory: directory.path(),
             format: "wav",
-            demucs: false,
+            stems: &["Vocals", "Instrumental"],
             single_stem: None,
+            arguments: Vec::new(),
         };
         let mut stages = Vec::new();
         worker
@@ -447,7 +633,6 @@ mod tests {
         assert!(matches!(
             stages.as_slice(),
             [
-                Stage::Separating,
                 Stage::ProcessingChunks(20),
                 Stage::ProcessingChunks(73),
                 Stage::WritingOutput
@@ -483,20 +668,18 @@ touch "$output/Vocals.wav"
             filename: "model.onnx",
             checkpoint_directory: directory.path(),
             format: "wav",
-            demucs: false,
+            stems: &["Vocals", "Instrumental"],
             single_stem: None,
+            arguments: Vec::new(),
         };
         let mut stages = Vec::new();
         let result = worker
             .run(directory.path(), &mut |stage| stages.push(stage))
             .await
             .unwrap();
-        assert!(result.path().join("Vocals.wav").is_file());
+        assert!(result.directory.path().join("Vocals.wav").is_file());
         assert_eq!(fs::read_to_string(attempts).unwrap(), "first\nretry\n");
-        assert!(matches!(
-            stages.as_slice(),
-            [Stage::Separating, Stage::RetryingOnCpu]
-        ));
+        assert!(matches!(stages.as_slice(), [Stage::RetryingOnCpu]));
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
     }
 
@@ -516,20 +699,22 @@ exit 1
             filename: "model.onnx",
             checkpoint_directory: directory.path(),
             format: "wav",
-            demucs: false,
+            stems: &["Vocals", "Instrumental"],
             single_stem: None,
+            arguments: Vec::new(),
         };
         let mut stages = Vec::new();
         let error = worker
             .run(directory.path(), &mut |stage| stages.push(stage))
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
         assert!(
             error
                 .to_string()
                 .contains("Input audio could not be decoded")
         );
-        assert!(matches!(stages.as_slice(), [Stage::Separating]));
+        assert!(stages.is_empty());
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }

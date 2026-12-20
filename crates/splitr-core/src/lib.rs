@@ -1,5 +1,7 @@
+pub mod analysis;
 pub mod audio;
 pub mod history;
+pub mod mix;
 pub mod models;
 pub mod separation;
 pub mod settings;

@@ -11,9 +11,10 @@
       "source": "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/blob/main/Kim_Vocal_2.onnx",
       "download": "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/resolve/main/Kim_Vocal_2.onnx",
       "sha256": "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b",
-      "license": "Upstream checkpoint license unverified",
+      "license": "No license found for these weights",
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "vocals"
     },
     {
       "id": "kim-mel-roformer",
@@ -23,13 +24,14 @@
       "filename": "vocals_mel_band_roformer.ckpt",
       "source": "https://huggingface.co/KimberleyJSN/melbandroformer",
       "download_size": "Size unavailable",
-      "license": "Upstream checkpoint license unverified",
+      "license": "GPL-3.0, as tagged on the model page",
       "worker_files": [
         "vocals_mel_band_roformer.ckpt",
         "vocals_mel_band_roformer.yaml"
       ],
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "vocals"
     },
     {
       "id": "deux-vocals",
@@ -39,13 +41,14 @@
       "filename": "mel_band_roformer_vocals_becruily.ckpt",
       "source": "https://github.com/nomadkaraoke/python-audio-separator/blob/main/audio_separator/models.json",
       "download_size": "Size unavailable",
-      "license": "Upstream checkpoint license unverified",
+      "license": "No license found for these weights",
       "worker_files": [
         "mel_band_roformer_vocals_becruily.ckpt",
         "config_mel_band_roformer_vocals_becruily.yaml"
       ],
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "vocals"
     },
     {
       "id": "deux-instrumental",
@@ -55,13 +58,14 @@
       "filename": "mel_band_roformer_instrumental_becruily.ckpt",
       "source": "https://github.com/nomadkaraoke/python-audio-separator/blob/main/audio_separator/models.json",
       "download_size": "Size unavailable",
-      "license": "Upstream checkpoint license unverified",
+      "license": "No license found for these weights",
       "worker_files": [
         "mel_band_roformer_instrumental_becruily.ckpt",
         "config_mel_band_roformer_instrumental_becruily.yaml"
       ],
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "instrumental"
     },
     {
       "id": "gabox-fv10",
@@ -71,7 +75,7 @@
       "filename": "mbr_instfv10_gabox.ckpt",
       "source": "https://huggingface.co/noblebarkrr/mvsepless_resources/commit/6c117f4fb4ce5397946b23dac838f4af4bebfc3f",
       "download_size": "913 MB",
-      "license": "Upstream checkpoint license unverified",
+      "license": "No license found for these weights",
       "worker_files": [
         "mbr_instfv10_gabox.ckpt",
         "mbr_instfv10_gabox_config.yaml"
@@ -80,7 +84,8 @@
       "instrumental_sdr": null,
       "download": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/6c117f4fb4ce5397946b23dac838f4af4bebfc3f/mel_band_roformer/mbr_instfv10_gabox.ckpt",
       "config_download": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/6c117f4fb4ce5397946b23dac838f4af4bebfc3f/mel_band_roformer/mbr_instfv10_gabox_config.yaml",
-      "sha256": "6eb987c3fd93c66adfea2e4284d1da668e80a98f75b6436b4be454780a728182"
+      "sha256": "6eb987c3fd93c66adfea2e4284d1da668e80a98f75b6436b4be454780a728182",
+      "purpose": "instrumental"
     },
     {
       "id": "viperx-1297",
@@ -90,13 +95,14 @@
       "filename": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
       "source": "https://github.com/TRvlvr/application_data/blob/main/filelists/download_checks.json",
       "download_size": "Size unavailable",
-      "license": "Upstream checkpoint license unverified",
+      "license": "No license found for these weights",
       "worker_files": [
         "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
         "model_bs_roformer_ep_317_sdr_12.9755.yaml"
       ],
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "vocals"
     },
     {
       "id": "htdemucs",
@@ -106,13 +112,14 @@
       "filename": "htdemucs.yaml",
       "source": "https://github.com/facebookresearch/demucs#using-pre-trained-models",
       "download_size": "Size unavailable",
-      "license": "Upstream checkpoint license unverified",
+      "license": "Code is MIT; the weights' license is unclear upstream",
       "worker_files": [
         "htdemucs.yaml",
         "955717e8-8726e21a.th"
       ],
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "multi"
     },
     {
       "id": "htdemucs-ft",
@@ -122,7 +129,7 @@
       "filename": "htdemucs_ft.yaml",
       "source": "https://github.com/facebookresearch/demucs#using-pre-trained-models",
       "download_size": "Size unavailable",
-      "license": "Upstream checkpoint license unverified",
+      "license": "Code is MIT; the weights' license is unclear upstream",
       "worker_files": [
         "htdemucs_ft.yaml",
         "f7e0c4bc-ba3fe64a.th",
@@ -131,7 +138,25 @@
         "04573f0d-f3cf25b2.th"
       ],
       "vocals_sdr": null,
-      "instrumental_sdr": null
+      "instrumental_sdr": null,
+      "purpose": "multi"
+    },
+    {
+      "id": "htdemucs-6s",
+      "name": "HTDemucs 6 stems",
+      "creator": "Meta AI",
+      "architecture": "Hybrid Transformer Demucs",
+      "filename": "htdemucs_6s.yaml",
+      "source": "https://github.com/facebookresearch/demucs#using-pre-trained-models",
+      "download_size": "Size unavailable",
+      "license": "Code is MIT; the weights' license is unclear upstream",
+      "worker_files": [
+        "htdemucs_6s.yaml",
+        "5c90dfd2-34c22ccb.th"
+      ],
+      "vocals_sdr": null,
+      "instrumental_sdr": null,
+      "purpose": "multi"
     }
   ]
 }

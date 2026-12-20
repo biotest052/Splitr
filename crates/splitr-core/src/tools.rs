@@ -68,3 +68,31 @@ pub(crate) fn command_path(executable: impl AsRef<OsStr>) -> Command {
     #[cfg(not(windows))]
     command
 }
+
+/// A desktop notification; silently does nothing where there is no notifier.
+pub fn notify(title: &str, body: &str) {
+    #[cfg(not(windows))]
+    let mut notifier = {
+        let mut command = std::process::Command::new("notify-send");
+        command
+            .args(["--app-name=SPLITR", "--"])
+            .arg(title)
+            .arg(body);
+        command
+    };
+    // Text travels through the environment so it is never parsed as script.
+    #[cfg(windows)]
+    let mut notifier = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("powershell");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(5000, $env:SPLITR_TITLE, $env:SPLITR_BODY, 'None'); Start-Sleep 6; $n.Dispose()"])
+            .env("SPLITR_TITLE", title)
+            .env("SPLITR_BODY", body)
+            .creation_flags(0x0800_0000);
+        command
+    };
+    if let Ok(mut child) = notifier.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}

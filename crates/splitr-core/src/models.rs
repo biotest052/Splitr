@@ -25,6 +25,8 @@ pub struct Model {
     pub worker_files: Vec<String>,
     pub config_download: Option<String>,
     pub license: String,
+    /// "vocals", "instrumental" or "multi".
+    pub purpose: String,
     pub vocals_sdr: Option<Benchmark>,
     pub instrumental_sdr: Option<Benchmark>,
 }
@@ -88,6 +90,56 @@ impl Model {
         self.filename.ends_with(".yaml")
     }
 
+    /// Stem names the worker writes for this model.
+    pub fn stems(&self) -> &'static [&'static str] {
+        if !self.is_demucs() {
+            &["Vocals", "Instrumental"]
+        } else if self.filename.ends_with("_6s.yaml") {
+            &["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"]
+        } else {
+            &["Vocals", "Drums", "Bass", "Other"]
+        }
+    }
+
+    /// Bytes this model occupies on disk.
+    pub fn disk_size(&self) -> u64 {
+        let files = if self.is_worker_model() {
+            self.worker_files.as_slice()
+        } else {
+            std::slice::from_ref(&self.filename)
+        };
+        let Ok(directory) = self.directory() else {
+            return 0;
+        };
+        files
+            .iter()
+            .filter_map(|name| directory.join(name).symlink_metadata().ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    }
+
+    /// Deletes the downloaded files of this model only.
+    pub fn remove(&self) -> Result<()> {
+        if self.is_worker_model() {
+            // `id` was checked to be a plain name when the catalog was read.
+            fs::remove_dir_all(self.directory()?)?;
+        } else {
+            fs::remove_file(self.path()?)?;
+        }
+        Ok(())
+    }
+
+    /// Size announced by the catalog, in bytes.
+    pub fn expected_size(&self) -> Option<u64> {
+        let (number, unit) = self.download_size.split_once(' ')?;
+        let scale = match unit {
+            "MB" => 1e6,
+            "GB" => 1e9,
+            _ => return None,
+        };
+        Some((number.parse::<f64>().ok()? * scale) as u64)
+    }
+
     pub fn directory(&self) -> Result<PathBuf> {
         let directory = model_directory()?;
         Ok(if self.is_worker_model() {
@@ -138,26 +190,45 @@ impl Model {
         Ok(())
     }
 
-    async fn install_worker_model(&self) -> Result<()> {
+    async fn install_worker_model(&self, report: &mut impl FnMut(InstallProgress)) -> Result<()> {
         let root = model_directory()?;
         fs::create_dir_all(&root)?;
         let staging = tempfile::Builder::new()
             .prefix(".model-")
             .tempdir_in(&root)?;
+        let watched = staging.path().to_owned();
+        let download = self.fetch_worker_files(staging.path());
+        tokio::pin!(download);
+        let mut timer = tokio::time::interval(std::time::Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                result = &mut download => break result?,
+                _ = timer.tick() => report(InstallProgress::Downloading(directory_size(&watched))),
+            }
+        }
+        report(InstallProgress::Verifying);
+        self.verify_worker_files(staging.path())?;
+        let destination = self.directory()?;
+        ensure!(
+            !destination.exists(),
+            "A model installation already exists for {}",
+            self.name
+        );
+        fs::rename(staging.path(), destination)?;
+        Ok(())
+    }
+
+    async fn fetch_worker_files(&self, staging: &Path) -> Result<()> {
         if let Some(config_url) = &self.config_download {
             let config = self
                 .worker_files
                 .iter()
                 .find(|name| name.ends_with(".yaml"))
                 .context("Missing model configuration name")?;
-            self.download_asset(
-                &self.download,
-                &staging.path().join(&self.filename),
-                "1000000000",
-            )
-            .await?;
-            self.verify(&staging.path().join(&self.filename))?;
-            self.download_asset(config_url, &staging.path().join(config), "1000000")
+            self.download_asset(&self.download, &staging.join(&self.filename), "1000000000")
+                .await?;
+            self.verify(&staging.join(&self.filename))?;
+            self.download_asset(config_url, &staging.join(config), "1000000")
                 .await?;
             let manifest = serde_json::json!({
                 "vr_download_list": {}, "mdx_download_list": {}, "mdx_download_vip_list": {},
@@ -165,7 +236,7 @@ impl Model {
                 "roformer_download_list": { "Roformer Model: Gabox FV10": { (&self.filename): config } }
             });
             fs::write(
-                staging.path().join("download_checks.json"),
+                staging.join("download_checks.json"),
                 serde_json::to_vec(&manifest)?,
             )?;
         }
@@ -176,7 +247,7 @@ impl Model {
                 &self.filename,
                 "--model_file_dir",
             ])
-            .arg(staging.path())
+            .arg(staging)
             .kill_on_drop(true)
             .output()
             .await
@@ -189,14 +260,6 @@ impl Model {
                 &stderr[stderr.ceil_char_boundary(tail)..]
             );
         }
-        self.verify_worker_files(staging.path())?;
-        let destination = self.directory()?;
-        ensure!(
-            !destination.exists(),
-            "A model installation already exists for {}",
-            self.name
-        );
-        fs::rename(staging.path(), destination)?;
         Ok(())
     }
 
@@ -269,7 +332,7 @@ impl Model {
         self.install_with_progress(local, |_| {}).await
     }
 
-    pub(crate) async fn install_with_progress(
+    pub async fn install_with_progress(
         &self,
         local: Option<PathBuf>,
         mut report: impl FnMut(InstallProgress),
@@ -279,7 +342,7 @@ impl Model {
                 local.is_none(),
                 "This model requires its catalog configuration and weights"
             );
-            return self.install_worker_model().await;
+            return self.install_worker_model(&mut report).await;
         }
         let destination = self.path()?;
         let directory = model_directory()?;
@@ -346,7 +409,17 @@ impl Model {
     }
 }
 
-pub(crate) enum InstallProgress {
+fn directory_size(directory: &Path) -> u64 {
+    fs::read_dir(directory).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    })
+}
+
+pub enum InstallProgress {
     Downloading(u64),
     Verifying,
 }

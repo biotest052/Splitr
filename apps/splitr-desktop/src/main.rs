@@ -1,7 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod input;
+mod player;
+mod shortcuts;
 mod ui;
+mod widgets;
 
 use app::Desktop;
 use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
@@ -14,6 +18,11 @@ fn main() {
         .build()
         .expect("Could not start the background runtime");
     let handle = runtime.handle().clone();
+    // Files passed on the command line, or through "Open with", are added on launch.
+    let files: Vec<std::path::PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter_map(|argument| std::path::absolute(argument).ok())
+        .collect();
     gpui_platform::application().run(move |cx: &mut App| {
         let fonts = [
             Cow::Borrowed(
@@ -28,6 +37,7 @@ fn main() {
         if let Err(error) = cx.text_system().add_fonts(fonts.into()) {
             tracing::warn!(%error, "Could not load bundled fonts");
         }
+        shortcuts::bind(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -41,8 +51,23 @@ fn main() {
             }),
             ..Default::default()
         };
-        cx.open_window(options, |_, cx| cx.new(|cx| Desktop::new(handle, cx)))
-            .detach_and_log_err(cx);
+        cx.open_window(options, |window, cx| {
+            let desktop = cx.new(|cx| {
+                let mut desktop = Desktop::new(handle, cx);
+                if !files.is_empty() {
+                    desktop.add_paths(files, cx);
+                }
+                desktop
+            });
+            let closing = desktop.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing
+                    .update(cx, |desktop, cx| desktop.may_close(window, cx))
+                    .unwrap_or(true)
+            });
+            desktop
+        })
+        .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

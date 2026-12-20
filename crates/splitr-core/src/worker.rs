@@ -96,7 +96,7 @@ pub async fn setup_starter(model: &Model, mut report_stage: impl FnMut(SetupStag
 }
 
 fn prerequisites() -> Vec<&'static str> {
-    ["ffmpeg", "ffprobe", "ffplay", "curl", "sqlite3"]
+    ["ffmpeg", "ffprobe", "curl", "sqlite3"]
         .into_iter()
         .filter(|name| tools::find(name).is_none())
         .collect()

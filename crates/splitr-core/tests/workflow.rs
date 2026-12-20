@@ -6,6 +6,27 @@ use splitr_core::{
 };
 use std::path::Path;
 
+async fn separate(
+    input: &Path,
+    models: &[models::Model],
+    settings: &Settings,
+    cancel: tokio::sync::oneshot::Receiver<()>,
+) -> Vec<std::path::PathBuf> {
+    separation::separate(
+        separation::Request {
+            input,
+            models,
+            settings,
+            excerpt: None,
+        },
+        cancel,
+        |_| {},
+    )
+    .await
+    .unwrap()
+    .files
+}
+
 fn tone(path: &Path, sample_rate: &str, channels: &str, codec: &str) {
     let output = std::process::Command::new(
         splitr_core::tools::find("ffmpeg").expect("FFmpeg is a test dependency"),
@@ -58,6 +79,39 @@ async fn probes_generated_mono_and_stereo_audio() {
     assert!(audio::inspect(&invalid).await.is_err());
 }
 
+#[tokio::test]
+async fn waveform_follows_loudness_and_length() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("half.wav");
+    let status = std::process::Command::new(splitr_core::tools::find("ffmpeg").unwrap())
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("aevalsrc=if(lt(t\\,1)\\,0\\,0.5*sin(2*PI*440*t)):d=2")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let waveform = audio::waveform(&path).await.unwrap();
+    assert_eq!(waveform.peaks.len(), 200);
+    assert!((waveform.seconds - 2.0).abs() < 0.05);
+    assert!(waveform.peaks[..90].iter().all(|&peak| peak < 0.05));
+    assert!(waveform.peaks[110..].iter().all(|&peak| peak > 0.4));
+    // the second read comes from the cache
+    let cached = audio::waveform(&path).await.unwrap();
+    assert_eq!(cached.peaks.len(), 200);
+    assert!(
+        audio::waveform(&directory.path().join("gone.wav"))
+            .await
+            .is_err()
+    );
+    std::fs::create_dir(directory.path().join("album")).unwrap();
+    std::fs::write(directory.path().join("album/a.MP3"), b"").unwrap();
+    std::fs::write(directory.path().join("album/notes.txt"), b"").unwrap();
+    assert_eq!(
+        audio::expand(vec![directory.path().join("album")], 10),
+        [directory.path().join("album/a.MP3")]
+    );
+}
+
 #[test]
 fn catalog_rejects_mismatched_checkpoint() {
     let catalog = models::catalog().unwrap();
@@ -80,14 +134,18 @@ async fn cancelled_job_leaves_no_output() {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     sender.send(()).unwrap();
     let error = separation::separate(
-        Path::new("unused"),
-        &catalog[0],
-        &settings,
+        separation::Request {
+            input: Path::new("unused"),
+            models: &catalog[..1],
+            settings: &settings,
+            excerpt: None,
+        },
         receiver,
         |_| {},
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(error.to_string(), "Cancelled");
     assert_eq!(directory.path().read_dir().unwrap().count(), 0);
 }
@@ -105,14 +163,40 @@ async fn persists_history_with_quoted_filenames() {
             ..Settings::default()
         },
         outcome: Outcome::Completed(vec!["Vocals.flac".into(), "Instrumental.flac".into()]),
+        ensemble: Vec::new(),
+        labels: Vec::new(),
+        took_seconds: Some(4.0),
+        audio_seconds: Some(8.0),
+        peak_memory: None,
     };
-    history::append(&database, &record).await.unwrap();
+    let first = history::append(&database, &record).await.unwrap();
+    let second = history::append(&database, &record).await.unwrap();
+    history::delete(&database, first).await.unwrap();
     let mut records = history::load(&database).await.unwrap();
     assert_eq!(records.len(), 1);
-    let restored = records.pop().unwrap();
+    let (id, restored) = records.pop().unwrap();
+    assert_eq!(id, second);
     assert_eq!(restored.input, record.input);
     assert_eq!(restored.settings.format, Format::Flac);
     assert!(matches!(restored.outcome, Outcome::Completed(stems) if stems.len() == 2));
+    history::clear(&database).await.unwrap();
+    assert!(history::load(&database).await.unwrap().is_empty());
+
+    let queue = directory.path().join("queue.json");
+    assert!(history::load_queue(&queue).unwrap().is_empty());
+    history::save_queue(
+        &queue,
+        &[history::Queued {
+            input: "song.wav".into(),
+            models: vec!["kim-vocal-2".into()],
+            settings: Settings::default(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        history::load_queue(&queue).unwrap()[0].models,
+        ["kim-vocal-2"]
+    );
 }
 
 #[tokio::test]
@@ -122,10 +206,16 @@ async fn real_worker_exports_readable_stems() {
     let input = directory.path().join("tone.wav");
     tone(&input, "44100", "2", "pcm_s16le");
     let catalog = models::catalog().unwrap();
-    for selection in [
-        splitr_core::settings::Stems::Both,
-        splitr_core::settings::Stems::Vocals,
-        splitr_core::settings::Stems::Instrumental,
+    for (selection, labels) in [
+        (
+            splitr_core::settings::Stems::Both,
+            &["Vocals", "Instrumental"][..],
+        ),
+        (splitr_core::settings::Stems::Vocals, &["Vocals"][..]),
+        (
+            splitr_core::settings::Stems::Instrumental,
+            &["Instrumental"][..],
+        ),
     ] {
         let settings = Settings {
             stems: selection,
@@ -133,11 +223,8 @@ async fn real_worker_exports_readable_stems() {
             ..Settings::default()
         };
         let (_sender, receiver) = tokio::sync::oneshot::channel();
-        let stems = separation::separate(&input, &catalog[0], &settings, receiver, |_| {})
-            .await
-            .unwrap();
-        assert_eq!(stems.len(), selection.labels().len());
-        for (stem, label) in stems.iter().zip(selection.labels()) {
+        let stems = separate(&input, &catalog[..1], &settings, receiver).await;
+        for (stem, label) in stems.iter().zip(labels) {
             assert_eq!(stem.file_stem().unwrap(), *label);
             let info = audio::inspect(stem).await.unwrap();
             assert_eq!(info.codec_name, "pcm_s16le");
@@ -187,9 +274,7 @@ async fn windows_first_run_separation() {
         ..Settings::default()
     };
     let (_sender, receiver) = tokio::sync::oneshot::channel();
-    let stems = separation::separate(&input, &catalog[0], &settings, receiver, |_| {})
-        .await
-        .unwrap();
+    let stems = separate(&input, &catalog[..1], &settings, receiver).await;
     assert_eq!(stems.len(), 2);
     for stem in stems {
         assert_eq!(stem.extension().unwrap(), "flac");
