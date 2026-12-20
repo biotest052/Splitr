@@ -1,2 +1,74 @@
-# Splitr
-A fast, modern desktop audio separation tool with multiple separation modes, an intuitive interface, and minimal startup time.
+# SPLITR
+
+Split songs into stems on your own computer. No uploads, no account.
+
+![Stem mixer](resources/screenshots/mixer.png)
+
+## What it does
+
+**Separate**
+- Vocals and instrumental, or 4 and 6 stems (drums, bass, guitar, piano, other) with Demucs
+- Ensembles that average several models, or compare mode that runs each one separately
+- Fast, balanced and best quality presets, and a 30 second preview
+- 16-bit, 24-bit and 32-bit float WAV, FLAC or MP3, with your own file names
+
+**Listen**
+- A synced mixer with mute, solo and volume per stem
+- A/B against the original, loop a section (Shift-drag), zoom and scrub
+- Estimated tempo and key
+- Drag a stem straight into another app (Wayland and Windows)
+
+**Queue and models**
+- Add files or whole folders; unfinished jobs return after a restart
+- Searchable history, time estimates, desktop notifications
+- Download and delete models, with disk use and speed measured on your machine
+
+| Separate | Models |
+| --- | --- |
+| ![Separate page](resources/screenshots/separate.png) | ![Models page](resources/screenshots/models.png) |
+
+## Running it
+
+Linux and Windows. On first launch SPLITR sets up its separation engine and starter model, which needs an internet connection.
+
+On Linux these need to be installed: `ffmpeg`, `ffprobe`, `curl`, `sqlite3`, [`uv`](https://docs.astral.sh/uv/) and ALSA. An NVIDIA GPU is used when it works, otherwise the CPU.
+
+```bash
+cargo run --release -p splitr            # or: cargo run --release -p splitr -- song.flac
+packaging/appimage/build.sh              # SPLITR-x86_64.AppImage
+cd packaging/arch && makepkg -si         # Arch package
+```
+
+Building needs the Linux development packages listed in [the CI workflow](.github/workflows/linux.yml). On Windows, the [Windows workflow](.github/workflows/windows.yml) produces an installer and a portable ZIP.
+
+## Keyboard
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+O, Ctrl+Enter | Add files, start |
+| Space, ← → | Play or pause, jump 5 seconds |
+| + −, A | Zoom the mixer, switch original and stems |
+| Tab, Esc | Move between controls, close or stop |
+| Ctrl+1–4, Ctrl+B | Switch page, collapse sidebar |
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets
+cargo test --locked --workspace
+```
+
+`crates/splitr-core` holds everything without UI; `apps/splitr-desktop` is the GPUI app.
+
+After installing Kim Vocal 2 and the engine, an opt-in test runs real inference:
+
+```bash
+cargo test --locked -p splitr-core real_worker_exports_readable_stems -- --ignored
+```
+
+## Models and licenses
+
+SPLITR does not redistribute model weights. Each entry in [the catalog](resources/model_catalog/catalog.json) links its source and states what is known about its license; several have none published, so check before commercial use. Kim Vocal 2 downloads are verified against a pinned SHA-256.
+
+SPLITR is GPL-3.0. The UI direction was adapted from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky (CC BY 4.0).
