@@ -1,8 +1,8 @@
 # SPLITR
 
-Split songs into stems on your own computer. No uploads, no account.
+Split songs into stems on your own computer locally.
 
-![Stem mixer](resources/screenshots/mixer.png)
+![Separate page](resources/screenshots/separate.png)
 
 ## What it does
 
@@ -10,7 +10,7 @@ Split songs into stems on your own computer. No uploads, no account.
 - Vocals and instrumental, or 4 and 6 stems (drums, bass, guitar, piano, other) with Demucs
 - Ensembles that average several models, or compare mode that runs each one separately
 - Fast, balanced and best quality presets, or Advanced mode for segment size, overlap, batch size, Demucs shifts and denoise
-- A 30 second preview
+- Sample mode, to try settings on 30 seconds first
 - 16-bit, 24-bit and 32-bit float WAV, FLAC or MP3, with your own file names
 
 **Listen**
@@ -22,11 +22,11 @@ Split songs into stems on your own computer. No uploads, no account.
 **Queue and models**
 - Add files or whole folders; unfinished jobs return after a restart
 - Searchable history, time estimates, desktop notifications
-- Download and delete models, with disk use and speed measured on your machine
+- Install and delete models from Settings, with disk use and speed measured on your machine
 
-| Separate | Models |
+| Mixer | Models and settings |
 | --- | --- |
-| ![Separate page](resources/screenshots/separate.png) | ![Models page](resources/screenshots/models.png) |
+| ![Stem mixer](resources/screenshots/mixer.png) | ![Settings page](resources/screenshots/settings.png) |
 
 ## Running it
 
