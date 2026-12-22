@@ -34,7 +34,6 @@ const PREVIEW_SECONDS: f64 = 30.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Separate,
-    Models,
     Jobs,
     Settings,
     Listen,
@@ -187,7 +186,11 @@ pub struct Desktop {
     pub setup_complete: bool,
     pub setup_steps_done: u8,
     pub featured_job: Option<u64>,
-    pub show_model_picker: bool,
+    /// The dropdown that is open, and when one was last closed by a click elsewhere.
+    pub open_menu: Option<&'static str>,
+    pub menu_dismissed: Option<(&'static str, Instant)>,
+    pub sample_mode: bool,
+    pub show_more: bool,
     setup_abort: Option<tokio::task::AbortHandle>,
     pub notice: Option<String>,
     pub toast: Option<(&'static str, Instant)>,
@@ -271,7 +274,10 @@ impl Desktop {
             setup_complete: false,
             setup_steps_done: 0,
             featured_job: None,
-            show_model_picker: false,
+            open_menu: None,
+            menu_dismissed: None,
+            sample_mode: false,
+            show_more: false,
             setup_abort: None,
             notice,
             toast: None,
@@ -938,6 +944,7 @@ impl Desktop {
                 && job.models.len() == 1
                 && job.models[0].id == id
                 && job.settings.preset == preset
+                && !job.settings.advanced.enabled
         });
         let mut speeds: Vec<f64> = runs
             .clone()

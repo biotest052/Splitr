@@ -2,7 +2,7 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 use splitr_core::models::Model;
 
 use super::id;
-use crate::app::{Desktop, Page};
+use crate::app::Desktop;
 use crate::widgets::*;
 
 impl Desktop {
@@ -93,7 +93,6 @@ impl Desktop {
             actions = actions.child(
                 button(button_id("select"), "Use", Tone::Secondary).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.page = Page::Separate;
                         this.select_model(chosen.clone(), cx);
                     },
                 )),

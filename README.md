@@ -9,7 +9,8 @@ Split songs into stems on your own computer. No uploads, no account.
 **Separate**
 - Vocals and instrumental, or 4 and 6 stems (drums, bass, guitar, piano, other) with Demucs
 - Ensembles that average several models, or compare mode that runs each one separately
-- Fast, balanced and best quality presets, and a 30 second preview
+- Fast, balanced and best quality presets, or Advanced mode for segment size, overlap, batch size, Demucs shifts and denoise
+- A 30 second preview
 - 16-bit, 24-bit and 32-bit float WAV, FLAC or MP3, with your own file names
 
 **Listen**
@@ -49,7 +50,7 @@ Building needs the Linux development packages listed in [the CI workflow](.githu
 | Space, ← → | Play or pause, jump 5 seconds |
 | + −, A | Zoom the mixer, switch original and stems |
 | Tab, Esc | Move between controls, close or stop |
-| Ctrl+1–4, Ctrl+B | Switch page, collapse sidebar |
+| Ctrl+1–3, Ctrl+B | Switch page, collapse sidebar |
 
 ## Development
 

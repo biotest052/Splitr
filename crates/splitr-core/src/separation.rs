@@ -1,7 +1,7 @@
 use crate::{
     audio,
     models::Model,
-    settings::{Format, Preset, Settings, Stems},
+    settings::{Advanced, Format, Preset, Settings, Stems},
     tools, worker,
 };
 use anyhow::{Context, Result};
@@ -109,7 +109,7 @@ pub async fn separate(
         for model in models {
             model
                 .verify_installation()
-                .context("Install a verified checkpoint in Models")?;
+                .context("Install a verified checkpoint in Settings")?;
         }
         let input = input
             .canonicalize()
@@ -164,7 +164,11 @@ pub async fn separate(
             report_stage(Stage::Separating(index));
             let checkpoint_directory = model.directory()?;
             let single = models.len() == 1 && (model.is_demucs() || !model.is_worker_model());
-            let mut arguments = preset_arguments(model, settings.preset);
+            let mut arguments = if settings.advanced.enabled {
+                advanced_arguments(model, &settings.advanced)
+            } else {
+                preset_arguments(model, settings.preset)
+            };
             if settings.format.is_high_resolution() {
                 arguments.push("--use_soundfile".into());
             }
@@ -271,6 +275,49 @@ fn preset_arguments(model: &Model, preset: Preset) -> Vec<String> {
         Preset::Best => ("--mdxc_overlap", "16"),
     };
     vec![flag.into(), value.into()]
+}
+
+/// Worker flags for the parameters that apply to this kind of model.
+fn advanced_arguments(model: &Model, advanced: &Advanced) -> Vec<String> {
+    let overlap = format!("{:.2}", advanced.overlap);
+    let segment = advanced.segment_size.to_string();
+    let batch = advanced.batch_size.to_string();
+    let (pairs, switches): (Vec<(&str, String)>, Vec<&str>) = if model.is_demucs() {
+        (
+            vec![
+                ("--demucs_shifts", advanced.shifts.to_string()),
+                ("--demucs_overlap", overlap),
+            ],
+            vec![],
+        )
+    } else if model.filename.ends_with(".onnx") {
+        (
+            vec![
+                ("--mdx_segment_size", segment),
+                ("--mdx_overlap", overlap),
+                ("--mdx_batch_size", batch),
+            ],
+            if advanced.denoise {
+                vec!["--mdx_enable_denoise"]
+            } else {
+                vec![]
+            },
+        )
+    } else {
+        (
+            vec![
+                ("--mdxc_segment_size", segment),
+                ("--mdxc_overlap", advanced.overlap_windows.to_string()),
+                ("--mdxc_batch_size", batch),
+            ],
+            vec!["--mdxc_override_model_segment_size"],
+        )
+    };
+    pairs
+        .into_iter()
+        .flat_map(|(flag, value)| [flag.to_owned(), value])
+        .chain(switches.into_iter().map(str::to_owned))
+        .collect()
 }
 
 fn quiet_ffmpeg() -> tokio::process::Command {
@@ -595,6 +642,28 @@ mod tests {
                     .unwrap()
                     .len()
         );
+    }
+
+    #[test]
+    fn advanced_flags_match_the_model_kind() {
+        let catalog = crate::models::catalog().unwrap();
+        let find = |wanted: fn(&Model) -> bool| catalog.iter().find(|m| wanted(m)).unwrap();
+        let advanced = Advanced {
+            enabled: true,
+            denoise: true,
+            ..Advanced::default()
+        };
+        let mdx = advanced_arguments(find(|m| m.filename.ends_with(".onnx")), &advanced);
+        assert!(mdx.windows(2).any(|p| p == ["--mdx_overlap", "0.25"]));
+        assert!(mdx.contains(&"--mdx_enable_denoise".to_owned()));
+        let demucs = advanced_arguments(find(Model::is_demucs), &advanced);
+        assert!(demucs.windows(2).any(|p| p == ["--demucs_shifts", "2"]));
+        let roformer = advanced_arguments(
+            find(|m| !m.is_demucs() && !m.filename.ends_with(".onnx")),
+            &advanced,
+        );
+        assert!(roformer.windows(2).any(|p| p == ["--mdxc_overlap", "8"]));
+        assert!(!roformer.iter().any(|a| a.starts_with("--mdx_")));
     }
 
     #[test]

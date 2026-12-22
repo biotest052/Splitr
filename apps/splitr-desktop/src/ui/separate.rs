@@ -1,64 +1,614 @@
-use gpui::{Context, Div, ExternalPaths, FontWeight, Stateful, div, prelude::*, px, rgb};
-use splitr_core::settings::{ModelMode, Stems};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Context, Div, ExternalPaths, FontWeight, Stateful, deferred, div, prelude::*, px, rgb, rgba,
+};
+use splitr_core::{
+    models::Model,
+    settings::{Advanced, Format, ModelMode, Preset, Stems},
+};
 
 use super::id;
 use crate::app::{Desktop, InputStatus, Page, all_stems_available, filename};
 use crate::widgets::*;
 
+type Pick = Box<dyn Fn(&mut Desktop, &mut Context<Desktop>)>;
+
+/// One line of a dropdown.
+struct Choice {
+    text: String,
+    on: bool,
+    pick: Pick,
+}
+
+fn choice(
+    text: impl Into<String>,
+    on: bool,
+    pick: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static,
+) -> Choice {
+    Choice {
+        text: text.into(),
+        on,
+        pick: Box::new(pick),
+    }
+}
+
+fn method(model: &Model) -> &'static str {
+    if model.is_demucs() {
+        "Demucs"
+    } else if model.filename.ends_with(".onnx") {
+        "MDX-Net"
+    } else {
+        "RoFormer"
+    }
+}
+
+/// Picks a tuning value, or "Auto" to use the quality preset.
+fn tuned<T: Copy + 'static>(text: String, on: bool, value: T, set: fn(&mut Advanced, T)) -> Choice {
+    choice(text, on, move |this, cx| {
+        this.settings.advanced.enabled = true;
+        set(&mut this.settings.advanced, value);
+        this.save_settings(cx);
+    })
+}
+
+fn auto(on: bool) -> Choice {
+    choice("Auto", on, |this, cx| {
+        this.settings.advanced.enabled = false;
+        this.save_settings(cx);
+    })
+}
+
 impl Desktop {
-    fn dropzone(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        // The large empty state is only for a fresh page.
-        let fresh = self.inputs.is_empty() && self.featured().is_none();
-        let browse = div()
+    /// A labelled list that opens under its button.
+    fn dropdown(
+        &self,
+        key: &'static str,
+        caption: String,
+        current: String,
+        choices: Vec<Choice>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = theme();
+        let open = self.open_menu == Some(key);
+        let trigger = focusable(div().id(key))
             .flex()
-            .flex_wrap()
+            .items_center()
+            .justify_between()
             .gap_2()
-            .child(
-                button(
-                    "browse-audio",
-                    if fresh { "Browse files" } else { "Add files" },
-                    Tone::Secondary,
+            .h(px(36.))
+            .px_3()
+            .rounded_lg()
+            .cursor_pointer()
+            .bg(rgb(colors.raised))
+            .hover(|style| style.bg(rgb(theme().hover)))
+            .child(div().text_sm().truncate().child(current))
+            .child(icon(CHEVRON, colors.muted, 1.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // The click that closed the menu also lands here; leave it closed.
+                if this
+                    .menu_dismissed
+                    .is_some_and(|(k, at)| k == key && at.elapsed() < Duration::from_millis(250))
+                {
+                    return;
+                }
+                this.open_menu = (this.open_menu != Some(key)).then_some(key);
+                cx.notify();
+            }));
+        let menu = div()
+            .id(id(format!("{key}-menu")))
+            .occlude()
+            .min_w(px(160.))
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(colors.hover))
+            .bg(rgb(colors.raised))
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.open_menu == Some(key) {
+                    this.open_menu = None;
+                    this.menu_dismissed = Some((key, Instant::now()));
+                    cx.notify();
+                }
+            }))
+            .children(choices.into_iter().enumerate().map(|(index, line)| {
+                let pick = line.pick;
+                div()
+                    .id(id(format!("{key}-{index}")))
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .px_2()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(line.on, |item| item.bg(rgb(colors.hover)))
+                    .hover(|style| style.bg(rgb(theme().hover)))
+                    .child(line.text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        pick(this, cx);
+                        this.open_menu = None;
+                        cx.notify();
+                    }))
+            }));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(180.))
+            .child(label(caption, colors.secondary))
+            .child(trigger)
+            .when(open, |column| {
+                column.child(
+                    deferred(div().absolute().top(px(64.)).left_0().child(menu)).with_priority(1),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.browse_audio(false, cx))),
+            })
+    }
+
+    /// Input and output, one line each: button, what is chosen, folder.
+    fn source_rows(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = theme();
+        let field = |text: String, filled: bool| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(36.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgba(theme().hairline))
+                .bg(rgb(colors.background))
+                .text_sm()
+                .text_color(rgb(if filled { colors.text } else { colors.muted }))
+                .child(div().truncate().child(text))
+        };
+        let wide = |id: &'static str, text: &'static str| {
+            button(id, text, Tone::Secondary).h(px(36.)).w(px(128.))
+        };
+        let ready = self
+            .inputs
+            .iter()
+            .filter(|input| matches!(input.status, InputStatus::Ready(_)))
+            .count();
+        let chosen = match (self.inputs.len(), self.inputs.first()) {
+            (0, _) => "Drop audio files or a folder here".to_owned(),
+            (1, Some(input)) => filename(&input.path),
+            (count, _) if ready == count => format!("{count} files"),
+            (count, _) => format!("{count} files, {ready} ready"),
+        };
+        let folder = self.settings.output.as_ref().map_or_else(
+            || "Next to the original".to_owned(),
+            |path| path.display().to_string(),
+        );
+        div()
+            .id("audio-drop")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_xl()
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(theme().raised)))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        wide("browse-audio", "Select input")
+                            .on_click(cx.listener(|this, _, _, cx| this.browse_audio(false, cx))),
+                    )
+                    .child(field(chosen, !self.inputs.is_empty()))
+                    .child(
+                        icon_button("browse-folder", FOLDER, colors.secondary)
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| this.browse_audio(true, cx))),
+                    ),
             )
             .child(
-                button("browse-folder", "Add folder", Tone::Quiet)
-                    .on_click(cx.listener(|this, _, _, cx| this.browse_audio(true, cx))),
-            );
-        let zone = panel()
-            .id("audio-drop")
-            .border_dashed()
-            .drag_over::<ExternalPaths>(|style, _, _, _| {
-                style
-                    .bg(rgb(theme().raised))
-                    .border_color(rgb(theme().secondary))
-            });
-        if fresh {
-            zone.flex()
-                .flex_col()
-                .items_center()
-                .gap_3()
-                .px_4()
-                .py_8()
-                .child(mark(3.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Drop a song or a folder here"),
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        wide("output-folder", "Select output")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_output(cx))),
+                    )
+                    .child(field(folder, self.settings.output.is_some()))
+                    .child(
+                        icon_button("output-folder-icon", FOLDER, colors.secondary)
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_output(cx))),
+                    ),
+            )
+    }
+
+    /// Format, method, tuning, model and the common switches.
+    fn controls(&self, cx: &mut Context<Self>) -> Div {
+        let colors = theme();
+        let advanced = &self.settings.advanced;
+        let installed: Vec<&Model> = self
+            .catalog
+            .iter()
+            .filter(|model| self.installed.contains(&model.id))
+            .collect();
+        let current = self.selected_model();
+        let kind = current.map_or("MDX-Net", method);
+
+        let radios = div()
+            .flex()
+            .justify_end()
+            .gap_3()
+            .child(
+                radio(
+                    "format-wav",
+                    "WAV",
+                    matches!(
+                        self.settings.format,
+                        Format::Wav | Format::Wav24 | Format::WavFloat
+                    ),
                 )
-                .child(muted("WAV, FLAC, MP3, M4A, AAC, OGG, Opus or AIFF"))
-                .child(browse)
-        } else {
-            zone.flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .px_4()
-                .py_3()
-                .child(muted("Drop audio here"))
-                .child(browse)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !matches!(
+                        this.settings.format,
+                        Format::Wav | Format::Wav24 | Format::WavFloat
+                    ) {
+                        this.settings.format = Format::Wav;
+                        this.save_settings(cx);
+                    }
+                })),
+            )
+            .child(
+                radio("format-flac", "FLAC", self.settings.format == Format::Flac).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.settings.format = Format::Flac;
+                        this.save_settings(cx);
+                    }),
+                ),
+            )
+            .child(
+                radio("format-mp3", "MP3", self.settings.format == Format::Mp3).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.settings.format = Format::Mp3;
+                        this.save_settings(cx);
+                    }),
+                ),
+            );
+
+        let mut methods = Vec::new();
+        for name in ["MDX-Net", "RoFormer", "Demucs"] {
+            if let Some(first) = installed.iter().find(|model| method(model) == name) {
+                let id = first.id.clone();
+                methods.push(choice(name, name == kind, move |this, cx| {
+                    if this.selected_model().map(method) != Some(name) {
+                        this.select_model(id.clone(), cx);
+                    }
+                }));
+            }
         }
+        let method_text = if installed.is_empty() {
+            "None installed".to_owned()
+        } else {
+            kind.to_owned()
+        };
+
+        let (tune_name, tune_text, tune_choices) = if kind == "Demucs" {
+            let mut choices = vec![auto(!advanced.enabled)];
+            for n in Advanced::SHIFT_RANGE.0..=Advanced::SHIFT_RANGE.1 {
+                choices.push(tuned(
+                    n.to_string(),
+                    advanced.enabled && advanced.shifts == n,
+                    n,
+                    |a, v| a.shifts = v,
+                ));
+            }
+            ("Shifts", advanced.shifts.to_string(), choices)
+        } else {
+            let mut choices = vec![auto(!advanced.enabled)];
+            for n in Advanced::SEGMENT_SIZES {
+                choices.push(tuned(
+                    n.to_string(),
+                    advanced.enabled && advanced.segment_size == n,
+                    n,
+                    |a, v| a.segment_size = v,
+                ));
+            }
+            ("Segment size", advanced.segment_size.to_string(), choices)
+        };
+        let (overlap_text, overlap_choices) = if kind == "RoFormer" {
+            let mut choices = vec![auto(!advanced.enabled)];
+            for n in [2u32, 4, 6, 8, 12, 16, 24, 32, 50] {
+                choices.push(tuned(
+                    n.to_string(),
+                    advanced.enabled && advanced.overlap_windows == n,
+                    n,
+                    |a, v| a.overlap_windows = v,
+                ));
+            }
+            (advanced.overlap_windows.to_string(), choices)
+        } else {
+            let mut choices = vec![auto(!advanced.enabled)];
+            for step in 1..=19u32 {
+                let value = step as f32 / 20.;
+                choices.push(tuned(
+                    format!("{}%", step * 5),
+                    advanced.enabled && (advanced.overlap - value).abs() < 0.001,
+                    value,
+                    |a, v| a.overlap = v,
+                ));
+            }
+            (format!("{:.0}%", advanced.overlap * 100.), choices)
+        };
+        let shown = |text: String| {
+            if advanced.enabled {
+                text
+            } else {
+                "Auto".to_owned()
+            }
+        };
+
+        let models: Vec<Choice> = installed
+            .iter()
+            .filter(|model| method(model) == kind)
+            .map(|model| {
+                let chosen = model.id.clone();
+                choice(
+                    model.name.clone(),
+                    current.is_some_and(|c| c.id == model.id),
+                    move |this, cx| this.select_model(chosen.clone(), cx),
+                )
+            })
+            .collect();
+        let model_text = current.map_or("No model installed".to_owned(), |m| m.name.clone());
+
+        let switches = div()
+            .flex()
+            .flex_col()
+            .min_w(px(180.))
+            .child(
+                checkbox(
+                    "only-vocals",
+                    "Vocals only",
+                    self.settings.stems == Stems::Vocals,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.stems = if this.settings.stems == Stems::Vocals {
+                        Stems::Both
+                    } else {
+                        Stems::Vocals
+                    };
+                    this.save_settings(cx);
+                })),
+            )
+            .child(
+                checkbox(
+                    "only-instrumental",
+                    "Instrumental only",
+                    self.settings.stems == Stems::Instrumental,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.stems = if this.settings.stems == Stems::Instrumental {
+                        Stems::Both
+                    } else {
+                        Stems::Instrumental
+                    };
+                    this.save_settings(cx);
+                })),
+            )
+            .child(
+                checkbox("sample-mode", "Sample mode (30s)", self.sample_mode).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.sample_mode = !this.sample_mode;
+                        cx.notify();
+                    }),
+                ),
+            );
+
+        let mut panel = panel().flex().flex_col().gap_4().p_4().child(radios).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .child(self.dropdown(
+                    "menu-method",
+                    "Process method".into(),
+                    method_text,
+                    methods,
+                    cx,
+                ))
+                .child(self.dropdown(
+                    "menu-tune",
+                    tune_name.into(),
+                    shown(tune_text),
+                    tune_choices,
+                    cx,
+                ))
+                .child(
+                    self.dropdown(
+                        "menu-overlap",
+                        if kind == "RoFormer" {
+                            "Overlap windows"
+                        } else {
+                            "Overlap"
+                        }
+                        .into(),
+                        shown(overlap_text),
+                        overlap_choices,
+                        cx,
+                    ),
+                ),
+        );
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap_3()
+                .child(self.dropdown(
+                    "menu-model",
+                    format!("Choose {kind} model"),
+                    model_text,
+                    models,
+                    cx,
+                ))
+                .child(switches),
+        );
+        if installed.is_empty() {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(muted("Models are installed from Settings"))
+                    .child(
+                        button("open-settings", "Open Settings", Tone::Secondary).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.page = Page::Settings;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+        let _ = colors;
+        panel
+    }
+
+    /// Ensembles, which stems, quality and the finer tuning.
+    fn more_options(&self, cx: &mut Context<Self>) -> Div {
+        let advanced = &self.settings.advanced;
+        let models = self.chosen_models();
+        let mdx = models.iter().any(|m| method(m) == "MDX-Net");
+        let transformer = models.iter().any(|m| method(m) == "RoFormer");
+        let presets = [
+            (Preset::Fast, "Fast"),
+            (Preset::Balanced, "Balanced"),
+            (Preset::Best, "Best"),
+        ];
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .child(
+                row("Quality").child(segments().children(presets.map(|(preset, name)| {
+                    segment(name, self.settings.preset == preset)
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.preset = preset;
+                            this.save_settings(cx);
+                        }))
+                }))),
+            )
+            .child(divider())
+            .child(self.stem_row(cx));
+        if self.installed.len() > 1 {
+            rows = rows.child(divider()).child(self.ensemble_rows(cx));
+        }
+        if advanced.enabled && (mdx || transformer) {
+            let (low, high) = Advanced::BATCH_RANGE;
+            let (less, more) = self.nudge(
+                (low..=high).collect(),
+                advanced.batch_size,
+                |a, v| a.batch_size = v,
+                cx,
+            );
+            rows = rows.child(divider()).child(
+                row("Batch")
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(muted("Faster with more memory")),
+                    )
+                    .child(stepper(
+                        "batch",
+                        advanced.batch_size.to_string(),
+                        less,
+                        more,
+                    )),
+            );
+        }
+        if advanced.enabled && mdx {
+            rows = rows.child(divider()).child(
+                row("Denoise")
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(muted("Extra pass for MDX-Net")),
+                    )
+                    .child(segments().children([(false, "Off"), (true, "On")].map(
+                        |(on, text)| {
+                            segment(format!("denoise-{text}"), advanced.denoise == on)
+                                .child(text)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings.advanced.denoise = on;
+                                    this.save_settings(cx);
+                                }))
+                        },
+                    ))),
+            );
+        }
+        panel().child(rows)
+    }
+
+    fn ensemble_rows(&self, cx: &mut Context<Self>) -> Div {
+        let colors = theme();
+        let installed: Vec<_> = self
+            .catalog
+            .iter()
+            .filter(|model| self.installed.contains(&model.id))
+            .collect();
+        let mut rows = div().flex().flex_col();
+        let modes = [
+            (ModelMode::Single, "One model"),
+            (ModelMode::Ensemble, "Ensemble"),
+            (ModelMode::Compare, "Compare"),
+        ];
+        rows = rows.child(
+            row("Use").child(segments().children(modes.map(|(mode, name)| {
+                segment(name, self.settings.mode == mode)
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.mode = mode;
+                        this.save_settings(cx);
+                    }))
+            }))),
+        );
+        if self.settings.mode == ModelMode::Single {
+            return rows;
+        }
+        let others = installed
+            .iter()
+            .filter(|model| self.settings.model.as_ref() != Some(&model.id))
+            .map(|model| {
+                let chosen = model.id.clone();
+                let on = self.settings.extra_models.contains(&model.id);
+                segment(id(format!("extra-{}", model.id)), on)
+                    .child(div().size_2().rounded_full().bg(rgb(if on {
+                        colors.text
+                    } else {
+                        colors.hover
+                    })))
+                    .child(model.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_extra_model(chosen.clone(), cx)
+                    }))
+            });
+        rows.child(row("With").child(div().flex().flex_wrap().gap_2().flex_1().children(others)))
+            .child(
+                muted(if self.settings.mode == ModelMode::Ensemble {
+                    "One result: the average of every chosen model"
+                } else {
+                    "One result per model, side by side in the mixer"
+                })
+                .px_4()
+                .pb_3(),
+            )
     }
 
     fn input_list(&self, cx: &mut Context<Self>) -> Div {
@@ -138,133 +688,6 @@ impl Desktop {
         list
     }
 
-    fn model_rows(&self, cx: &mut Context<Self>) -> Div {
-        let colors = theme();
-        let model = self.selected_model();
-        let installed: Vec<_> = self
-            .catalog
-            .iter()
-            .filter(|model| self.installed.contains(&model.id))
-            .collect();
-        let can_switch = installed.len() > 1;
-        let summary = row("Model")
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(title(
-                        model
-                            .map_or("No model installed", |model| model.name.as_str())
-                            .to_owned(),
-                    ))
-                    .child(muted(model.map_or_else(
-                        || "Install a separation model".into(),
-                        |model| model.architecture.clone(),
-                    ))),
-            )
-            .child(
-                button(
-                    "browse-models",
-                    if !can_switch {
-                        "Browse models"
-                    } else if self.show_model_picker {
-                        "Close"
-                    } else {
-                        "Change"
-                    },
-                    Tone::Secondary,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if can_switch {
-                        this.show_model_picker = !this.show_model_picker;
-                    } else {
-                        this.page = Page::Models;
-                    }
-                    cx.notify();
-                })),
-            );
-        let mut rows = div().flex().flex_col().child(summary);
-        if !can_switch {
-            return rows;
-        }
-        if self.show_model_picker {
-            rows = rows.child(div().flex().flex_col().gap_1().px_2().pb_2().children(
-                installed.iter().map(|model| {
-                    let chosen = model.id.clone();
-                    focusable(div().id(id(format!("pick-{}", model.id))))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap_2()
-                        .min_h(px(36.))
-                        .px_2()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .when(self.settings.model.as_ref() == Some(&model.id), |row| {
-                            row.bg(rgb(colors.raised))
-                        })
-                        .hover(|style| style.bg(rgb(theme().hover)))
-                        .child(div().text_sm().child(model.name.clone()))
-                        .child(muted(model.architecture.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_model_picker = false;
-                            this.select_model(chosen.clone(), cx);
-                        }))
-                }),
-            ));
-        }
-        let modes = [
-            (ModelMode::Single, "One model"),
-            (ModelMode::Ensemble, "Ensemble"),
-            (ModelMode::Compare, "Compare"),
-        ];
-        rows = rows
-            .child(divider())
-            .child(
-                row("Use").child(segments().children(modes.map(|(mode, name)| {
-                    segment(name, self.settings.mode == mode)
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings.mode = mode;
-                            this.save_settings(cx);
-                        }))
-                }))),
-            );
-        if self.settings.mode == ModelMode::Single {
-            return rows;
-        }
-        let others = installed
-            .iter()
-            .filter(|model| self.settings.model.as_ref() != Some(&model.id))
-            .map(|model| {
-                let chosen = model.id.clone();
-                let on = self.settings.extra_models.contains(&model.id);
-                segment(id(format!("extra-{}", model.id)), on)
-                    .child(div().size_2().rounded_full().bg(rgb(if on {
-                        colors.text
-                    } else {
-                        colors.hover
-                    })))
-                    .child(model.name.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_extra_model(chosen.clone(), cx)
-                    }))
-            });
-        rows.child(row("With").child(div().flex().flex_wrap().gap_2().flex_1().children(others)))
-            .child(
-                muted(if self.settings.mode == ModelMode::Ensemble {
-                    "One result: the average of every chosen model"
-                } else {
-                    "One result per model, side by side in the mixer"
-                })
-                .px_4()
-                .pb_3(),
-            )
-    }
-
     fn stem_row(&self, cx: &mut Context<Self>) -> Div {
         let models = self.chosen_models();
         let mut choices: Vec<(Stems, &str, Vec<&str>)> = vec![
@@ -301,6 +724,72 @@ impl Desktop {
         )
     }
 
+    /// Steps a setting through `values` (sorted); `None` at either end.
+    fn nudge<T: Copy + PartialOrd + 'static>(
+        &self,
+        values: Vec<T>,
+        current: T,
+        set: fn(&mut Advanced, T),
+        cx: &mut Context<Self>,
+    ) -> (Option<Handler>, Option<Handler>) {
+        let below = values.iter().copied().rev().find(|&v| v < current);
+        let above = values.iter().copied().find(|&v| v > current);
+        let entity = cx.entity();
+        let action = |target: Option<T>| {
+            target.map(|value| {
+                let entity = entity.clone();
+                Box::new(move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                    entity.update(cx, |this, cx| {
+                        set(&mut this.settings.advanced, value);
+                        this.save_settings(cx);
+                    })
+                }) as Handler
+            })
+        };
+        (action(below), action(above))
+    }
+
+    fn banner() -> Div {
+        panel()
+            .overflow_hidden()
+            .relative()
+            .h(px(128.))
+            .child(split_banner())
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .pl_6()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(mark(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("SPLITR"),
+                            )
+                            .child(muted("Stem splitter")),
+                    ),
+            )
+    }
+
+    /// Starts the queue, or a 30 second sample of the first file.
+    pub(super) fn start(&mut self, cx: &mut Context<Self>) {
+        if self.sample_mode {
+            self.preview_excerpt(cx);
+        } else {
+            self.queue_inputs(cx);
+        }
+    }
+
     pub(super) fn start_bar(&self, cx: &mut Context<Self>) -> Div {
         let has_model = self.selected_model().is_some();
         let count = self
@@ -309,37 +798,40 @@ impl Desktop {
             .filter(|input| matches!(input.status, InputStatus::Ready(_)))
             .count();
         let ready = self.worker_ready && has_model && count > 0;
-        let start = if count > 1 {
-            format!("Separate {count} files")
+        let start = if self.sample_mode {
+            "Process 30 second sample".to_owned()
+        } else if count > 1 {
+            format!("Process {count} files")
         } else {
-            "Start separation".into()
+            "Start processing".to_owned()
         };
         div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .justify_end()
             .gap_3()
+            .child(
+                icon_button("more-options", SLIDERS, theme().secondary)
+                    .h_10()
+                    .w_10()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_more = !this.show_more;
+                        cx.notify();
+                    })),
+            )
             .when(!ready, |row| {
                 row.child(muted(if !has_model {
-                    "Choose a model to start"
+                    "Install a model in Settings"
                 } else {
                     "Add an audio file to start"
                 }))
             })
-            .when(ready, |row| {
-                row.child(
-                    button("preview", "Preview 30 seconds", Tone::Secondary)
-                        .h_10()
-                        .on_click(cx.listener(|this, _, _, cx| this.preview_excerpt(cx))),
-                )
-            })
+            .child(div().flex_1())
             .child(
                 button("start", start, Tone::Primary)
                     .h_10()
-                    .px_5()
+                    .px_6()
                     .when(ready, |start| {
-                        start.on_click(cx.listener(|this, _, _, cx| this.queue_inputs(cx)))
+                        start.on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     })
                     .when(!ready, |start| start.opacity(0.35).cursor_default()),
             )
@@ -350,23 +842,16 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_4()
+            .child(Self::banner())
             // The newest job goes first so its stems are never below the fold.
             .when_some(self.featured(), |page, job| {
                 page.child(self.job_card(job, cx))
             })
-            .child(self.dropzone(cx))
+            .child(self.source_rows(cx))
             .when(!self.inputs.is_empty(), |page| {
                 page.child(self.input_list(cx))
             })
-            .child(
-                panel()
-                    .flex()
-                    .flex_col()
-                    .child(self.model_rows(cx))
-                    .child(divider())
-                    .child(self.stem_row(cx))
-                    .child(divider())
-                    .child(self.output_rows(cx)),
-            )
+            .child(self.controls(cx))
+            .when(self.show_more, |page| page.child(self.more_options(cx)))
     }
 }

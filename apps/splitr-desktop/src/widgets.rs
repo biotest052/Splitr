@@ -107,11 +107,6 @@ pub const SPLIT: Lines = &[
     &[(1., 8.), (5., 8.), (10., 3.), (15., 3.)],
     &[(5., 8.), (10., 13.), (15., 13.)],
 ];
-pub const LAYERS: Lines = &[
-    &[(8., 2.), (14., 5.), (8., 8.), (2., 5.), (8., 2.)],
-    &[(2., 8.), (8., 11.), (14., 8.)],
-    &[(2., 11.), (8., 14.), (14., 11.)],
-];
 pub const LIST: Lines = &[
     &[(2., 3.), (14., 3.), (14., 13.), (2., 13.), (2., 3.)],
     &[(5., 6.), (11., 6.)],
@@ -129,6 +124,17 @@ pub const COLLAPSE: Lines = &[&[(10., 4.), (6., 8.), (10., 12.)]];
 pub const EXPAND: Lines = &[&[(6., 4.), (10., 8.), (6., 12.)]];
 pub const PLAY: Lines = &[&[(5., 3.), (13., 8.), (5., 13.), (5., 3.)]];
 pub const PAUSE: Lines = &[&[(6., 3.), (6., 13.)], &[(10., 3.), (10., 13.)]];
+pub const CHEVRON: Lines = &[&[(4., 6.), (8., 10.), (12., 6.)]];
+pub const CHECK: Lines = &[&[(3., 8.5), (6.5, 12.), (13., 4.5)]];
+pub const FOLDER: Lines = &[&[
+    (2., 4.),
+    (6., 4.),
+    (8., 6.),
+    (14., 6.),
+    (14., 13.),
+    (2., 13.),
+    (2., 4.),
+]];
 pub const CLOSE: Lines = &[&[(4., 4.), (12., 12.)], &[(12., 4.), (4., 12.)]];
 
 /// A line icon on a 16px grid, scaled by `scale`.
@@ -532,4 +538,183 @@ pub fn toast(message: &'static str) -> Div {
         .py_2()
         .text_sm()
         .child(message)
+}
+
+/// What a stepper button does when pressed.
+pub type Handler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// A value with minus and plus buttons; `None` disables that side.
+pub fn stepper(
+    name: &'static str,
+    value: impl Into<SharedString>,
+    less: Option<Handler>,
+    more: Option<Handler>,
+) -> Div {
+    let side = |id: String, text: &'static str, action: Option<Handler>| {
+        let button = button(id, text, Tone::Secondary).w_8().px_0();
+        match action {
+            Some(action) => button.on_click(move |_, window, cx| action(window, cx)),
+            None => button.opacity(0.35).cursor_default(),
+        }
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(side(format!("{name}-less"), "\u{2212}", less))
+        .child(
+            div()
+                .w(px(72.))
+                .text_center()
+                .text_sm()
+                .text_color(rgb(theme().text))
+                .child(value.into()),
+        )
+        .child(side(format!("{name}-more"), "+", more))
+}
+
+static BANNER_HOT: AtomicBool = AtomicBool::new(false);
+
+/// The logo drawn wide: one line that splits into a vocal line and an
+/// instrumental line. A dot field lights up under the pointer and the split
+/// follows it while it is over the banner.
+pub fn split_banner() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
+            let colors = theme();
+            let hovered = hitbox.is_hovered(window);
+            let (width, tall) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+            let pointer = hovered.then(|| {
+                let at = window.mouse_position();
+                (
+                    (at.x - bounds.origin.x).as_f32(),
+                    (at.y - bounds.origin.y).as_f32(),
+                )
+            });
+            let (along, across) = pointer.map_or((0.62, 0.5), |(x, y)| {
+                ((x / width).clamp(0.45, 0.9), (y / tall).clamp(0., 1.))
+            });
+            // Dots, brighter close to the pointer.
+            let ink = colors.text << 8;
+            let gap = 16.;
+            let mut y = gap * 0.5;
+            while y < tall {
+                let mut x = gap * 0.5;
+                while x < width {
+                    let near = pointer.map_or(0., |(px_, py)| {
+                        let d = ((x - px_).powi(2) + (y - py).powi(2)).sqrt();
+                        (1. - d / 110.).max(0.)
+                    });
+                    let alpha = 0x12 + (near * near * 0x70 as f32) as u32;
+                    window.paint_quad(fill(
+                        gpui::Bounds::new(
+                            bounds.origin + gpui::point(px(x - 1.), px(y - 1.)),
+                            gpui::size(px(2.), px(2.)),
+                        ),
+                        rgba(ink | alpha),
+                    ));
+                    x += gap;
+                }
+                y += gap;
+            }
+            let start = width * 0.3;
+            let middle = tall * 0.5;
+            let spread = tall * (0.2 + 0.14 * (1. - (across - 0.5).abs() * 2.));
+            let lean = (across - 0.5) * tall * 0.2;
+            let smooth = |t: f32| t * t * (3. - 2. * t);
+            for (stem, direction) in [("Vocals", -1.), ("Instrumental", 1.)] {
+                let color = stem_color(stem);
+                // A wide faint stroke under a sharp one reads as a glow.
+                for (stroke, alpha) in [(9., 0x1f), (5., 0x33), (2.5, 0xff)] {
+                    let mut path = gpui::PathBuilder::stroke(px(stroke));
+                    let steps = 96;
+                    for step in 0..=steps {
+                        let t = step as f32 / steps as f32;
+                        let x = start + (width - start) * t;
+                        let apart = smooth(((x / width - along) / 0.28).clamp(0., 1.));
+                        let point = bounds.origin
+                            + gpui::point(
+                                px(x),
+                                px(middle + lean * apart + direction * spread * apart),
+                            );
+                        if step == 0 {
+                            path.move_to(point);
+                        } else {
+                            path.line_to(point);
+                        }
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgba((color << 8) | alpha));
+                    }
+                }
+            }
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble {
+                    let now = hitbox.is_hovered(window);
+                    // Redraw while inside, and once more on leaving.
+                    if now || BANNER_HOT.swap(now, Relaxed) {
+                        BANNER_HOT.store(now, Relaxed);
+                        window.refresh();
+                    }
+                }
+            });
+        },
+    )
+    .size_full()
+}
+
+/// A box that is ticked or not, with its label.
+pub fn checkbox(id: impl Into<gpui::ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
+    let colors = theme();
+    focusable(div().id(id))
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(28.))
+        .px_1()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(theme().hover)))
+        .child(
+            div()
+                .size_4()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if on { colors.text } else { colors.muted }))
+                .bg(rgb(if on { colors.text } else { colors.background }))
+                .when(on, |b| b.child(icon(CHECK, colors.background, 0.75))),
+        )
+        .child(div().text_sm().child(text))
+}
+
+/// A round choice that is on or off, with its label.
+pub fn radio(id: impl Into<gpui::ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
+    let colors = theme();
+    focusable(div().id(id))
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(28.))
+        .px_1()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(theme().hover)))
+        .child(
+            div()
+                .size_4()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if on { colors.text } else { colors.muted }))
+                .when(on, |b| {
+                    b.child(div().size_2().rounded_full().bg(rgb(colors.text)))
+                }),
+        )
+        .child(div().text_sm().child(text))
 }

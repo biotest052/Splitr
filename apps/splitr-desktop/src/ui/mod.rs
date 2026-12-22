@@ -68,7 +68,7 @@ impl Desktop {
                 .iter()
                 .flat_map(|player| player.tracks.iter().map(|track| track.path.clone()))
                 .collect(),
-            Page::Models | Page::Settings => Vec::new(),
+            Page::Settings => Vec::new(),
         }
     }
 
@@ -260,7 +260,6 @@ impl Desktop {
         };
         for (page, name, lines) in [
             (Page::Separate, "Separate", SPLIT),
-            (Page::Models, "Models", LAYERS),
             (Page::Jobs, "Jobs", LIST),
             (Page::Settings, "Settings", SLIDERS),
         ] {
@@ -342,8 +341,8 @@ impl Desktop {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.focused(cx).as_ref() != Some(&self.focus) {
             window.focus(&self.focus, cx);
-        } else if self.show_model_picker {
-            self.show_model_picker = false;
+        } else if self.open_menu.is_some() {
+            self.open_menu = None;
         } else if self.page == Page::Listen {
             match &mut self.player {
                 Some(player) if player.looped.is_some() => {
@@ -382,7 +381,6 @@ impl Render for Desktop {
         let narrow = window.viewport_size().width < px(760.);
         let (heading, body) = match self.page {
             Page::Separate => ("Separate", self.separate_page(cx)),
-            Page::Models => ("Models", self.models_page(cx)),
             Page::Jobs => ("Jobs", self.jobs_page(cx)),
             Page::Listen => ("Listen", self.listen_page(cx)),
             Page::Settings => ("Settings", self.settings_page(cx)),
@@ -406,7 +404,7 @@ impl Render for Desktop {
             }))
             .on_action(cx.listener(|this, _: &Start, _, cx| {
                 if this.page == Page::Separate {
-                    this.queue_inputs(cx);
+                    this.start(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PlayPause, _, cx| this.play_pause(cx)))
@@ -417,7 +415,6 @@ impl Render for Desktop {
             .on_action(cx.listener(|this, _: &Original, _, cx| this.toggle_original(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
             .on_action(cx.listener(|this, _: &ShowSeparate, _, cx| this.show(Page::Separate, cx)))
-            .on_action(cx.listener(|this, _: &ShowModels, _, cx| this.show(Page::Models, cx)))
             .on_action(cx.listener(|this, _: &ShowJobs, _, cx| this.open_jobs(cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, _, cx| this.show(Page::Settings, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {

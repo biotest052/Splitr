@@ -13,7 +13,6 @@ actions!(
         Original,
         Dismiss,
         ShowSeparate,
-        ShowModels,
         ShowJobs,
         ShowSettings,
         ToggleSidebar,
@@ -34,7 +33,7 @@ pub const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Switch original and stems", &["A"]),
     ("Move between controls", &["Tab"]),
     ("Close or stop", &["Esc"]),
-    ("Switch page", &["Ctrl", "1–4"]),
+    ("Switch page", &["Ctrl", "1–3"]),
     ("Collapse sidebar", &["Ctrl", "B"]),
 ];
 
@@ -56,9 +55,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("a", Original, not_typing),
         KeyBinding::new("escape", Dismiss, anywhere),
         KeyBinding::new("ctrl-1", ShowSeparate, anywhere),
-        KeyBinding::new("ctrl-2", ShowModels, anywhere),
-        KeyBinding::new("ctrl-3", ShowJobs, anywhere),
-        KeyBinding::new("ctrl-4", ShowSettings, anywhere),
+        KeyBinding::new("ctrl-2", ShowJobs, anywhere),
+        KeyBinding::new("ctrl-3", ShowSettings, anywhere),
         KeyBinding::new("ctrl-b", ToggleSidebar, anywhere),
         KeyBinding::new("tab", FocusNext, anywhere),
         KeyBinding::new("shift-tab", FocusPrevious, anywhere),
