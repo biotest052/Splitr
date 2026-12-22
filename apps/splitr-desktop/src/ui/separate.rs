@@ -747,10 +747,6 @@ impl Desktop {
         (action(below), action(above))
     }
 
-    fn banner() -> Div {
-        panel().overflow_hidden().h(px(112.)).child(split_banner())
-    }
-
     /// Starts the queue, or a 30 second sample of the first file.
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
         if self.sample_mode {
@@ -812,7 +808,6 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_4()
-            .child(Self::banner())
             // The newest job goes first so its stems are never below the fold.
             .when_some(self.featured(), |page, job| {
                 page.child(self.job_card(job, cx))
