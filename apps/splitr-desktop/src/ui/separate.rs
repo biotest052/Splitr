@@ -1,8 +1,6 @@
 use std::time::{Duration, Instant};
 
-use gpui::{
-    Context, Div, ExternalPaths, FontWeight, Stateful, deferred, div, prelude::*, px, rgb, rgba,
-};
+use gpui::{Context, Div, ExternalPaths, Stateful, deferred, div, prelude::*, px, rgb, rgba};
 use splitr_core::{
     models::Model,
     settings::{Advanced, Format, ModelMode, Preset, Stems},
@@ -750,35 +748,7 @@ impl Desktop {
     }
 
     fn banner() -> Div {
-        panel()
-            .overflow_hidden()
-            .relative()
-            .h(px(128.))
-            .child(split_banner())
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .pl_6()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(mark(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("SPLITR"),
-                            )
-                            .child(muted("Stem splitter")),
-                    ),
-            )
+        panel().overflow_hidden().h(px(112.)).child(split_banner())
     }
 
     /// Starts the queue, or a 30 second sample of the first file.

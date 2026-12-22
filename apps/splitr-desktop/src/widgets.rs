@@ -592,8 +592,8 @@ pub fn split_banner() -> impl IntoElement {
                     (at.y - bounds.origin.y).as_f32(),
                 )
             });
-            let (along, across) = pointer.map_or((0.62, 0.5), |(x, y)| {
-                ((x / width).clamp(0.45, 0.9), (y / tall).clamp(0., 1.))
+            let (along, across) = pointer.map_or((0.4, 0.5), |(x, y)| {
+                ((x / width).clamp(0.2, 0.85), (y / tall).clamp(0., 1.))
             });
             // Dots, brighter close to the pointer.
             let ink = colors.text << 8;
@@ -618,7 +618,7 @@ pub fn split_banner() -> impl IntoElement {
                 }
                 y += gap;
             }
-            let start = width * 0.3;
+            let start = 0.;
             let middle = tall * 0.5;
             let spread = tall * (0.2 + 0.14 * (1. - (across - 0.5).abs() * 2.));
             let lean = (across - 0.5) * tall * 0.2;
