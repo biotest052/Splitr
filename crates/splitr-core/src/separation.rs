@@ -2,7 +2,7 @@ use crate::{
     audio,
     ensemble::{self, Algorithm},
     models::Model,
-    settings::{Advanced, Format, Preset, Settings, Stems},
+    settings::{Format, Preset, Settings, Stems, Tuning},
     tools, worker,
 };
 use anyhow::{Context, Result};
@@ -165,11 +165,11 @@ pub async fn separate(
             report_stage(Stage::Separating(index));
             let checkpoint_directory = model.directory()?;
             let single = models.len() == 1 && (model.is_demucs() || !model.is_worker_model());
-            let mut arguments = if settings.advanced.enabled {
-                advanced_arguments(model, &settings.advanced)
-            } else {
-                preset_arguments(model, settings.preset)
-            };
+            let mut arguments = worker_arguments(
+                model,
+                settings.preset,
+                &settings.tuning.resolved(model.recommended.as_ref()),
+            );
             if settings.format.is_high_resolution() {
                 arguments.push("--use_soundfile".into());
             }
@@ -289,46 +289,48 @@ fn preset_arguments(model: &Model, preset: Preset) -> Vec<String> {
     vec![flag.into(), value.into()]
 }
 
-/// Worker flags for the parameters that apply to this kind of model.
-fn advanced_arguments(model: &Model, advanced: &Advanced) -> Vec<String> {
-    let overlap = format!("{:.2}", advanced.overlap);
-    let segment = advanced.segment_size.to_string();
-    let batch = advanced.batch_size.to_string();
-    let (pairs, switches): (Vec<(&str, String)>, Vec<&str>) = if model.is_demucs() {
-        (
-            vec![
-                ("--demucs_shifts", advanced.shifts.to_string()),
-                ("--demucs_overlap", overlap),
-            ],
-            vec![],
-        )
-    } else if model.filename.ends_with(".onnx") {
-        (
-            vec![
-                ("--mdx_segment_size", segment),
-                ("--mdx_overlap", overlap),
-                ("--mdx_batch_size", batch),
-            ],
-            if advanced.denoise {
-                vec!["--mdx_enable_denoise"]
-            } else {
-                vec![]
-            },
-        )
-    } else {
-        (
-            vec![
-                ("--mdxc_segment_size", segment),
-                ("--mdxc_overlap", advanced.overlap_windows.to_string()),
-                ("--mdxc_batch_size", batch),
-            ],
-            vec!["--mdxc_override_model_segment_size"],
-        )
+/// The preset's flag, replaced by any value that was tuned directly.
+fn worker_arguments(model: &Model, preset: Preset, tuning: &Tuning) -> Vec<String> {
+    let mut pairs: Vec<(String, String)> = preset_arguments(model, preset)
+        .chunks(2)
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .collect();
+    let mut switches = Vec::new();
+    let mut set = |flag: &str, value: Option<String>| {
+        if let Some(value) = value {
+            pairs.retain(|(existing, _)| existing != flag);
+            pairs.push((flag.to_owned(), value));
+        }
     };
+    let overlap = tuning.overlap.map(|v| format!("{v:.2}"));
+    let segment = tuning.segment_size.map(|v| v.to_string());
+    let batch = tuning.batch_size.map(|v| v.to_string());
+    if model.is_demucs() {
+        set("--demucs_shifts", tuning.shifts.map(|v| v.to_string()));
+        set("--demucs_overlap", overlap);
+    } else if model.filename.ends_with(".onnx") {
+        set("--mdx_segment_size", segment);
+        set("--mdx_overlap", overlap);
+        set("--mdx_batch_size", batch);
+        if tuning.denoise == Some(true) {
+            switches.push("--mdx_enable_denoise".to_owned());
+        }
+    } else {
+        // Only an explicit segment size may override the model's own window.
+        if segment.is_some() {
+            switches.push("--mdxc_override_model_segment_size".to_owned());
+        }
+        set("--mdxc_segment_size", segment);
+        set(
+            "--mdxc_overlap",
+            tuning.overlap_windows.map(|v| v.to_string()),
+        );
+        set("--mdxc_batch_size", batch);
+    }
     pairs
         .into_iter()
-        .flat_map(|(flag, value)| [flag.to_owned(), value])
-        .chain(switches.into_iter().map(str::to_owned))
+        .flat_map(|(flag, value)| [flag, value])
+        .chain(switches)
         .collect()
 }
 
@@ -748,25 +750,49 @@ mod tests {
     }
 
     #[test]
-    fn advanced_flags_match_the_model_kind() {
+    fn tuning_flags_match_the_model_kind() {
         let catalog = crate::models::catalog().unwrap();
         let find = |wanted: fn(&Model) -> bool| catalog.iter().find(|m| wanted(m)).unwrap();
-        let advanced = Advanced {
-            enabled: true,
-            denoise: true,
-            ..Advanced::default()
+        let tuning = Tuning {
+            overlap: Some(0.5),
+            overlap_windows: Some(4),
+            shifts: Some(3),
+            denoise: Some(true),
+            ..Tuning::default()
         };
-        let mdx = advanced_arguments(find(|m| m.filename.ends_with(".onnx")), &advanced);
-        assert!(mdx.windows(2).any(|p| p == ["--mdx_overlap", "0.25"]));
+        let run = |model: &Model| worker_arguments(model, Preset::Best, &tuning);
+        let mdx = run(find(|m| m.filename.ends_with(".onnx")));
+        assert!(mdx.windows(2).any(|p| p == ["--mdx_overlap", "0.50"]));
         assert!(mdx.contains(&"--mdx_enable_denoise".to_owned()));
-        let demucs = advanced_arguments(find(Model::is_demucs), &advanced);
-        assert!(demucs.windows(2).any(|p| p == ["--demucs_shifts", "2"]));
-        let roformer = advanced_arguments(
-            find(|m| !m.is_demucs() && !m.filename.ends_with(".onnx")),
-            &advanced,
+        // The preset's own overlap is replaced, not repeated.
+        assert_eq!(mdx.iter().filter(|a| *a == "--mdx_overlap").count(), 1);
+        let demucs = run(find(Model::is_demucs));
+        assert!(demucs.windows(2).any(|p| p == ["--demucs_shifts", "3"]));
+        let roformer = run(find(|m| !m.is_demucs() && !m.filename.ends_with(".onnx")));
+        assert!(roformer.windows(2).any(|p| p == ["--mdxc_overlap", "4"]));
+        assert!(
+            !roformer
+                .iter()
+                .any(|a| a.contains("override") || a.starts_with("--mdx_"))
         );
-        assert!(roformer.windows(2).any(|p| p == ["--mdxc_overlap", "8"]));
-        assert!(!roformer.iter().any(|a| a.starts_with("--mdx_")));
+    }
+
+    #[test]
+    fn your_tuning_beats_the_models_recommendation() {
+        let recommended = Tuning {
+            segment_size: Some(512),
+            overlap: Some(0.5),
+            ..Tuning::default()
+        };
+        let mine = Tuning {
+            overlap: Some(0.1),
+            ..Tuning::default()
+        };
+        let resolved = mine.resolved(Some(&recommended));
+        assert_eq!(
+            (resolved.segment_size, resolved.overlap),
+            (Some(512), Some(0.1))
+        );
     }
 
     #[test]

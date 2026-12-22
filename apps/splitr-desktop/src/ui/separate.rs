@@ -4,7 +4,7 @@ use gpui::{Context, Div, ExternalPaths, Stateful, deferred, div, prelude::*, px,
 use splitr_core::{
     ensemble::{Algorithm, Ensemble},
     models::Model,
-    settings::{Advanced, Format, ModelMode, Preset, Stems},
+    settings::{Format, ModelMode, Preset, Stems, Tuning},
 };
 
 use super::id;
@@ -42,18 +42,23 @@ fn method(model: &Model) -> &'static str {
     }
 }
 
-/// Picks a tuning value, or "Auto" to use the quality preset.
-fn tuned<T: Copy + 'static>(text: String, on: bool, value: T, set: fn(&mut Advanced, T)) -> Choice {
+/// Picks a tuning value.
+fn tuned<T: Copy + 'static>(
+    text: String,
+    on: bool,
+    value: T,
+    set: fn(&mut Tuning, Option<T>),
+) -> Choice {
     choice(text, on, move |this, cx| {
-        this.settings.advanced.enabled = true;
-        set(&mut this.settings.advanced, value);
+        set(&mut this.settings.tuning, Some(value));
         this.save_settings(cx);
     })
 }
 
-fn auto(on: bool) -> Choice {
-    choice("Auto", on, |this, cx| {
-        this.settings.advanced.enabled = false;
+/// Leaves a value to the model's recommendation, or the quality preset.
+fn auto<T: 'static>(on: bool, set: fn(&mut Tuning, Option<T>)) -> Choice {
+    choice("Auto", on, move |this, cx| {
+        set(&mut this.settings.tuning, None);
         this.save_settings(cx);
     })
 }
@@ -230,7 +235,7 @@ impl Desktop {
     /// Format, method, tuning, model and the common switches.
     fn controls(&self, cx: &mut Context<Self>) -> Div {
         let colors = theme();
-        let advanced = &self.settings.advanced;
+        let tuning = &self.settings.tuning;
         let installed: Vec<&Model> = self
             .catalog
             .iter()
@@ -296,59 +301,91 @@ impl Desktop {
             kind.to_owned()
         };
 
+        let model_tuning = current.and_then(|m| m.recommended.as_ref());
+        // What the dropdown shows: your pick, or Auto and what Auto means here.
+        let shown = |mine: Option<String>, auto: Option<String>| match (mine, auto) {
+            (Some(text), _) => text,
+            (None, Some(text)) => format!("Auto · {text}"),
+            (None, None) => "Auto".to_owned(),
+        };
         let (tune_name, tune_text, tune_choices) = if kind == "Demucs" {
-            let mut choices = vec![auto(!advanced.enabled)];
-            for n in Advanced::SHIFT_RANGE.0..=Advanced::SHIFT_RANGE.1 {
-                choices.push(tuned(
-                    n.to_string(),
-                    advanced.enabled && advanced.shifts == n,
-                    n,
-                    |a, v| a.shifts = v,
-                ));
+            let mut choices = vec![auto(tuning.shifts.is_none(), |t, v| t.shifts = v)];
+            for n in Tuning::SHIFT_RANGE.0..=Tuning::SHIFT_RANGE.1 {
+                choices.push(tuned(n.to_string(), tuning.shifts == Some(n), n, |t, v| {
+                    t.shifts = v
+                }));
             }
-            ("Shifts", advanced.shifts.to_string(), choices)
+            (
+                "Shifts",
+                shown(
+                    tuning.shifts.map(|v| v.to_string()),
+                    model_tuning.and_then(|m| m.shifts).map(|v| v.to_string()),
+                ),
+                choices,
+            )
         } else {
-            let mut choices = vec![auto(!advanced.enabled)];
-            for n in Advanced::SEGMENT_SIZES {
+            let mut choices = vec![auto(tuning.segment_size.is_none(), |t, v| {
+                t.segment_size = v
+            })];
+            for n in Tuning::SEGMENT_SIZES {
                 choices.push(tuned(
                     n.to_string(),
-                    advanced.enabled && advanced.segment_size == n,
+                    tuning.segment_size == Some(n),
                     n,
-                    |a, v| a.segment_size = v,
+                    |t, v| t.segment_size = v,
                 ));
             }
-            ("Segment size", advanced.segment_size.to_string(), choices)
+            (
+                "Segment size",
+                shown(
+                    tuning.segment_size.map(|v| v.to_string()),
+                    model_tuning
+                        .and_then(|m| m.segment_size)
+                        .map(|v| v.to_string()),
+                ),
+                choices,
+            )
         };
         let (overlap_text, overlap_choices) = if kind == "RoFormer" {
-            let mut choices = vec![auto(!advanced.enabled)];
+            let mut choices = vec![auto(tuning.overlap_windows.is_none(), |t, v| {
+                t.overlap_windows = v
+            })];
             for n in [2u32, 4, 6, 8, 12, 16, 24, 32, 50] {
                 choices.push(tuned(
                     n.to_string(),
-                    advanced.enabled && advanced.overlap_windows == n,
+                    tuning.overlap_windows == Some(n),
                     n,
-                    |a, v| a.overlap_windows = v,
+                    |t, v| t.overlap_windows = v,
                 ));
             }
-            (advanced.overlap_windows.to_string(), choices)
+            (
+                shown(
+                    tuning.overlap_windows.map(|v| v.to_string()),
+                    model_tuning
+                        .and_then(|m| m.overlap_windows)
+                        .map(|v| v.to_string()),
+                ),
+                choices,
+            )
         } else {
-            let mut choices = vec![auto(!advanced.enabled)];
+            let percent = |v: f32| format!("{:.0}%", v * 100.);
+            let mut choices = vec![auto(tuning.overlap.is_none(), |t, v| t.overlap = v)];
             for step in 1..=19u32 {
                 let value = step as f32 / 20.;
                 choices.push(tuned(
                     format!("{}%", step * 5),
-                    advanced.enabled && (advanced.overlap - value).abs() < 0.001,
+                    tuning.overlap.is_some_and(|v| (v - value).abs() < 0.001),
                     value,
-                    |a, v| a.overlap = v,
+                    |t, v| t.overlap = v,
                 ));
             }
-            (format!("{:.0}%", advanced.overlap * 100.), choices)
-        };
-        let shown = |text: String| {
-            if advanced.enabled {
-                text
-            } else {
-                "Auto".to_owned()
-            }
+            (
+                shown(
+                    tuning.overlap.map(percent),
+                    model_tuning.and_then(|m| m.overlap).map(percent),
+                ),
+                choices,
+            )
         };
 
         let models: Vec<Choice> = installed
@@ -435,13 +472,7 @@ impl Desktop {
                     methods,
                     cx,
                 ))
-                .child(self.dropdown(
-                    "menu-tune",
-                    tune_name.into(),
-                    shown(tune_text),
-                    tune_choices,
-                    cx,
-                ))
+                .child(self.dropdown("menu-tune", tune_name.into(), tune_text, tune_choices, cx))
                 .child(
                     self.dropdown(
                         "menu-overlap",
@@ -451,7 +482,7 @@ impl Desktop {
                             "Overlap"
                         }
                         .into(),
-                        shown(overlap_text),
+                        overlap_text,
                         overlap_choices,
                         cx,
                     ),
@@ -599,7 +630,10 @@ impl Desktop {
 
     /// Ensembles, which stems, quality and the finer tuning.
     fn more_options(&self, cx: &mut Context<Self>) -> Div {
-        let advanced = &self.settings.advanced;
+        let tuning = self
+            .settings
+            .tuning
+            .resolved(self.selected_model().and_then(|m| m.recommended.as_ref()));
         let models = self.chosen_models();
         let mdx = models.iter().any(|m| method(m) == "MDX-Net");
         let transformer = models.iter().any(|m| method(m) == "RoFormer");
@@ -642,12 +676,12 @@ impl Desktop {
                 ),
             );
         }
-        if advanced.enabled && (mdx || transformer) {
-            let (low, high) = Advanced::BATCH_RANGE;
+        if mdx || transformer {
+            let (low, high) = Tuning::BATCH_RANGE;
             let (less, more) = self.nudge(
                 (low..=high).collect(),
-                advanced.batch_size,
-                |a, v| a.batch_size = v,
+                tuning.batch_size.unwrap_or(1),
+                |t, v| t.batch_size = Some(v),
                 cx,
             );
             rows = rows.child(divider()).child(
@@ -660,13 +694,13 @@ impl Desktop {
                     )
                     .child(stepper(
                         "batch",
-                        advanced.batch_size.to_string(),
+                        tuning.batch_size.unwrap_or(1).to_string(),
                         less,
                         more,
                     )),
             );
         }
-        if advanced.enabled && mdx {
+        if mdx {
             rows = rows.child(divider()).child(
                 row("Denoise")
                     .child(
@@ -677,12 +711,17 @@ impl Desktop {
                     )
                     .child(segments().children([(false, "Off"), (true, "On")].map(
                         |(on, text)| {
-                            segment(format!("denoise-{text}"), advanced.denoise == on)
-                                .child(text)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.settings.advanced.denoise = on;
+                            segment(
+                                format!("denoise-{text}"),
+                                tuning.denoise.unwrap_or(false) == on,
+                            )
+                            .child(text)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.settings.tuning.denoise = Some(on);
                                     this.save_settings(cx);
-                                }))
+                                },
+                            ))
                         },
                     ))),
             );
@@ -808,7 +847,7 @@ impl Desktop {
         &self,
         values: Vec<T>,
         current: T,
-        set: fn(&mut Advanced, T),
+        set: fn(&mut Tuning, T),
         cx: &mut Context<Self>,
     ) -> (Option<Handler>, Option<Handler>) {
         let below = values.iter().copied().rev().find(|&v| v < current);
@@ -819,7 +858,7 @@ impl Desktop {
                 let entity = entity.clone();
                 Box::new(move |_: &mut gpui::Window, cx: &mut gpui::App| {
                     entity.update(cx, |this, cx| {
-                        set(&mut this.settings.advanced, value);
+                        set(&mut this.settings.tuning, value);
                         this.save_settings(cx);
                     })
                 }) as Handler

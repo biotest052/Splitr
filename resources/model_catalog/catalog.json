@@ -14,7 +14,11 @@
       "license": "No license found for these weights",
       "vocals_sdr": null,
       "instrumental_sdr": null,
-      "purpose": "vocals"
+      "purpose": "vocals",
+      "recommended": {
+        "segment_size": 1024,
+        "overlap": 0.25
+      }
     },
     {
       "id": "kim-mel-roformer",
@@ -102,7 +106,10 @@
       ],
       "vocals_sdr": null,
       "instrumental_sdr": null,
-      "purpose": "vocals"
+      "purpose": "vocals",
+      "recommended": {
+        "overlap_windows": 2
+      }
     },
     {
       "id": "htdemucs",
@@ -119,7 +126,11 @@
       ],
       "vocals_sdr": null,
       "instrumental_sdr": null,
-      "purpose": "multi"
+      "purpose": "multi",
+      "recommended": {
+        "shifts": 1,
+        "overlap": 0.5
+      }
     },
     {
       "id": "htdemucs-ft",
@@ -156,7 +167,11 @@
       ],
       "vocals_sdr": null,
       "instrumental_sdr": null,
-      "purpose": "multi"
+      "purpose": "multi",
+      "recommended": {
+        "shifts": 2,
+        "overlap": 0.5
+      }
     }
   ]
 }

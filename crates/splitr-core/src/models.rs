@@ -1,4 +1,4 @@
-use crate::{tools, worker};
+use crate::{settings::Tuning, tools, worker};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -29,6 +29,9 @@ pub struct Model {
     pub purpose: String,
     pub vocals_sdr: Option<Benchmark>,
     pub instrumental_sdr: Option<Benchmark>,
+    /// Settings that measured closest to a reference on one test track.
+    #[serde(default)]
+    pub recommended: Option<Tuning>,
 }
 
 #[derive(Clone, Deserialize)]

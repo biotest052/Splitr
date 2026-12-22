@@ -90,42 +90,42 @@ pub enum ModelMode {
     Compare,
 }
 
-/// Hand-picked separation parameters; they replace the quality preset while `enabled`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Separation parameters. A value left empty is automatic: the model's
+/// recommended value if it has one, otherwise what the quality preset implies.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Advanced {
-    pub enabled: bool,
+pub struct Tuning {
     /// Time frames per window for MDX-Net and RoFormer models.
-    pub segment_size: u32,
+    pub segment_size: Option<u32>,
     /// Fraction shared by neighbouring windows, for MDX-Net and Demucs.
-    pub overlap: f32,
+    pub overlap: Option<f32>,
     /// Overlapping windows, for RoFormer models.
-    pub overlap_windows: u32,
-    pub batch_size: u32,
+    pub overlap_windows: Option<u32>,
+    pub batch_size: Option<u32>,
     /// Random shifts averaged by Demucs.
-    pub shifts: u32,
+    pub shifts: Option<u32>,
     /// Denoise pass for MDX-Net.
-    pub denoise: bool,
+    pub denoise: Option<bool>,
 }
 
-impl Advanced {
+impl Tuning {
     pub const SEGMENT_SIZES: [u32; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
-    pub const OVERLAP_RANGE: (f32, f32) = (0.05, 0.95);
     pub const WINDOW_RANGE: (u32, u32) = (2, 50);
     pub const BATCH_RANGE: (u32, u32) = (1, 16);
     pub const SHIFT_RANGE: (u32, u32) = (1, 10);
-}
 
-impl Default for Advanced {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            segment_size: 256,
-            overlap: 0.25,
-            overlap_windows: 8,
-            batch_size: 1,
-            shifts: 2,
-            denoise: false,
+    /// Your choices first, then the model's recommendation.
+    pub fn resolved(&self, recommended: Option<&Tuning>) -> Tuning {
+        let Some(model) = recommended else {
+            return self.clone();
+        };
+        Tuning {
+            segment_size: self.segment_size.or(model.segment_size),
+            overlap: self.overlap.or(model.overlap),
+            overlap_windows: self.overlap_windows.or(model.overlap_windows),
+            batch_size: self.batch_size.or(model.batch_size),
+            shifts: self.shifts.or(model.shifts),
+            denoise: self.denoise.or(model.denoise),
         }
     }
 }
@@ -138,7 +138,7 @@ pub struct Settings {
     pub output: Option<PathBuf>,
     pub compact_sidebar: bool,
     pub preset: Preset,
-    pub advanced: Advanced,
+    pub tuning: Tuning,
     /// Stem file name; `{song}`, `{stem}` and `{model}` are replaced.
     pub template: String,
     pub open_folder: bool,
@@ -158,7 +158,7 @@ impl Default for Settings {
             output: None,
             compact_sidebar: false,
             preset: Preset::default(),
-            advanced: Advanced::default(),
+            tuning: Tuning::default(),
             template: "{stem}".into(),
             open_folder: true,
             notify: true,

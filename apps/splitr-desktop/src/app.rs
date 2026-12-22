@@ -822,6 +822,8 @@ impl Desktop {
     pub fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
         self.settings.extra_models.retain(|extra| extra != &id);
         self.settings.model = Some(id);
+        // A new model starts from its own recommended settings.
+        self.settings.tuning = Default::default();
         self.save_settings(cx);
     }
 
@@ -944,7 +946,6 @@ impl Desktop {
                 && job.models.len() == 1
                 && job.models[0].id == id
                 && job.settings.preset == preset
-                && !job.settings.advanced.enabled
         });
         let mut speeds: Vec<f64> = runs
             .clone()
