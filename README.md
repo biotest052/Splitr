@@ -2,6 +2,12 @@
 
 Split songs into stems on your own computer locally.
 
+[![Linux build](https://img.shields.io/github/actions/workflow/status/biotest052/Splitr/linux.yml?branch=main&label=linux%20build)](https://github.com/biotest052/Splitr/actions/workflows/linux.yml)
+[![License: GPL-3.0](https://img.shields.io/github/license/biotest052/Splitr)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/biotest052/Splitr?style=flat)](https://github.com/biotest052/Splitr/stargazers)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey)
+![Rust](https://img.shields.io/badge/built%20with-Rust-orange)
+
 ![Separate page](resources/screenshots/separate.png)
 
 ## What it does
