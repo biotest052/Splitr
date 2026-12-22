@@ -545,7 +545,7 @@ pub type Handler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// A value with minus and plus buttons; `None` disables that side.
 pub fn stepper(
-    name: &'static str,
+    name: impl std::fmt::Display,
     value: impl Into<SharedString>,
     less: Option<Handler>,
     more: Option<Handler>,
@@ -574,7 +574,11 @@ pub fn stepper(
 }
 
 /// A box that is ticked or not, with its label.
-pub fn checkbox(id: impl Into<gpui::ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
+pub fn checkbox(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+    on: bool,
+) -> Stateful<Div> {
     let colors = theme();
     focusable(div().id(id))
         .flex()
@@ -597,7 +601,7 @@ pub fn checkbox(id: impl Into<gpui::ElementId>, text: &'static str, on: bool) ->
                 .bg(rgb(if on { colors.text } else { colors.background }))
                 .when(on, |b| b.child(icon(CHECK, colors.background, 0.75))),
         )
-        .child(div().text_sm().child(text))
+        .child(div().text_sm().child(text.into()))
 }
 
 /// A round choice that is on or off, with its label.

@@ -14,7 +14,7 @@ Split songs into stems on your own computer locally.
 
 **Separate**
 - Vocals and instrumental, or 4 and 6 stems (drums, bass, guitar, piano, other) with Demucs
-- Ensembles that average several models, or compare mode that runs each one separately
+- Ensemble mode: tick several models, weight them, and merge with average, median, max or min (waveform or spectrum), or compare mode that runs each one separately
 - Fast, balanced and best quality presets, or Advanced mode for segment size, overlap, batch size, Demucs shifts and denoise
 - Sample mode, to try settings on 30 seconds first
 - 16-bit, 24-bit and 32-bit float WAV, FLAC or MP3, with your own file names

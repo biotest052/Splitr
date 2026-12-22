@@ -1,7 +1,7 @@
 //! Rough tempo and key estimates. Good enough to guide a remix, not exact.
 
 /// In-place radix-2 FFT; both slices have the same power-of-two length.
-fn fft(real: &mut [f32], imaginary: &mut [f32]) {
+pub(crate) fn fft(real: &mut [f32], imaginary: &mut [f32]) {
     let length = real.len();
     let mut j = 0;
     for i in 1..length {

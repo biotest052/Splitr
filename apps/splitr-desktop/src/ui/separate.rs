@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Div, ExternalPaths, Stateful, deferred, div, prelude::*, px, rgb, rgba};
 use splitr_core::{
+    ensemble::{Algorithm, Ensemble},
     models::Model,
     settings::{Advanced, Format, ModelMode, Preset, Stems},
 };
@@ -399,6 +400,21 @@ impl Desktop {
                 })),
             )
             .child(
+                checkbox(
+                    "ensemble-mode",
+                    "Ensemble mode",
+                    self.settings.mode == ModelMode::Ensemble,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.mode = if this.settings.mode == ModelMode::Ensemble {
+                        ModelMode::Single
+                    } else {
+                        ModelMode::Ensemble
+                    };
+                    this.save_settings(cx);
+                })),
+            )
+            .child(
                 checkbox("sample-mode", "Sample mode (30s)", self.sample_mode).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.sample_mode = !this.sample_mode;
@@ -477,6 +493,110 @@ impl Desktop {
         panel
     }
 
+    /// Which models take part, how much each counts, and how they are merged.
+    fn ensemble_panel(&self, cx: &mut Context<Self>) -> Div {
+        let colors = theme();
+        let ensemble = &self.settings.ensemble;
+        let average = ensemble.algorithm.is_average();
+        let entity = cx.entity();
+        let weight_handler = |id: &str, delta: i32| -> Option<Handler> {
+            let now = ensemble.weight(id) as i32;
+            let (low, high) = Ensemble::WEIGHT_RANGE;
+            let next = now + delta;
+            (next >= low as i32 && next <= high as i32).then(|| {
+                let (entity, id) = (entity.clone(), id.to_owned());
+                Box::new(move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                    entity.update(cx, |this, cx| {
+                        this.settings
+                            .ensemble
+                            .weights
+                            .insert(id.clone(), next as u32);
+                        this.save_settings(cx);
+                    })
+                }) as Handler
+            })
+        };
+        let mut list = div().flex().flex_col().gap_1();
+        for model in self
+            .catalog
+            .iter()
+            .filter(|m| self.installed.contains(&m.id))
+        {
+            let main = self.settings.model.as_ref() == Some(&model.id);
+            let on = main || self.settings.extra_models.contains(&model.id);
+            let chosen = model.id.clone();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        checkbox(id(format!("ensemble-{}", model.id)), model.name.clone(), on)
+                            .flex_1()
+                            .min_w_0()
+                            .when(!main, |item| {
+                                item.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_extra_model(chosen.clone(), cx)
+                                }))
+                            }),
+                    )
+                    .child(muted(if main { "Main model" } else { method(model) }))
+                    .when(on && average, |line| {
+                        line.child(stepper(
+                            format!("weight-{}", model.id),
+                            format!("×{}", ensemble.weight(&model.id)),
+                            weight_handler(&model.id, -1),
+                            weight_handler(&model.id, 1),
+                        ))
+                    }),
+            );
+        }
+        let choices = Algorithm::ALL
+            .into_iter()
+            .map(|algorithm| {
+                choice(
+                    algorithm.label(),
+                    ensemble.algorithm == algorithm,
+                    move |this, cx| {
+                        this.settings.ensemble.algorithm = algorithm;
+                        this.save_settings(cx);
+                    },
+                )
+            })
+            .collect();
+        let count = self.chosen_models().len();
+        panel()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_3()
+                    .child(self.dropdown(
+                        "menu-algorithm",
+                        "Ensemble algorithm".into(),
+                        ensemble.algorithm.label().into(),
+                        choices,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .pb_2()
+                            .child(muted(ensemble.algorithm.hint())),
+                    ),
+            )
+            .child(list)
+            .when(count < 2, |panel| {
+                panel.child(label("Tick at least one more model", colors.secondary))
+            })
+    }
+
     /// Ensembles, which stems, quality and the finer tuning.
     fn more_options(&self, cx: &mut Context<Self>) -> Div {
         let advanced = &self.settings.advanced;
@@ -504,7 +624,23 @@ impl Desktop {
             .child(divider())
             .child(self.stem_row(cx));
         if self.installed.len() > 1 {
-            rows = rows.child(divider()).child(self.ensemble_rows(cx));
+            rows = rows.child(divider()).child(
+                row("Compare").child(
+                    checkbox(
+                        "compare-mode",
+                        "One result per model, side by side in the mixer",
+                        self.settings.mode == ModelMode::Compare,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.mode = if this.settings.mode == ModelMode::Compare {
+                            ModelMode::Single
+                        } else {
+                            ModelMode::Compare
+                        };
+                        this.save_settings(cx);
+                    })),
+                ),
+            );
         }
         if advanced.enabled && (mdx || transformer) {
             let (low, high) = Advanced::BATCH_RANGE;
@@ -552,61 +688,6 @@ impl Desktop {
             );
         }
         panel().child(rows)
-    }
-
-    fn ensemble_rows(&self, cx: &mut Context<Self>) -> Div {
-        let colors = theme();
-        let installed: Vec<_> = self
-            .catalog
-            .iter()
-            .filter(|model| self.installed.contains(&model.id))
-            .collect();
-        let mut rows = div().flex().flex_col();
-        let modes = [
-            (ModelMode::Single, "One model"),
-            (ModelMode::Ensemble, "Ensemble"),
-            (ModelMode::Compare, "Compare"),
-        ];
-        rows = rows.child(
-            row("Use").child(segments().children(modes.map(|(mode, name)| {
-                segment(name, self.settings.mode == mode)
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings.mode = mode;
-                        this.save_settings(cx);
-                    }))
-            }))),
-        );
-        if self.settings.mode == ModelMode::Single {
-            return rows;
-        }
-        let others = installed
-            .iter()
-            .filter(|model| self.settings.model.as_ref() != Some(&model.id))
-            .map(|model| {
-                let chosen = model.id.clone();
-                let on = self.settings.extra_models.contains(&model.id);
-                segment(id(format!("extra-{}", model.id)), on)
-                    .child(div().size_2().rounded_full().bg(rgb(if on {
-                        colors.text
-                    } else {
-                        colors.hover
-                    })))
-                    .child(model.name.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_extra_model(chosen.clone(), cx)
-                    }))
-            });
-        rows.child(row("With").child(div().flex().flex_wrap().gap_2().flex_1().children(others)))
-            .child(
-                muted(if self.settings.mode == ModelMode::Ensemble {
-                    "One result: the average of every chosen model"
-                } else {
-                    "One result per model, side by side in the mixer"
-                })
-                .px_4()
-                .pb_3(),
-            )
     }
 
     fn input_list(&self, cx: &mut Context<Self>) -> Div {
@@ -817,6 +898,9 @@ impl Desktop {
                 page.child(self.input_list(cx))
             })
             .child(self.controls(cx))
+            .when(self.settings.mode == ModelMode::Ensemble, |page| {
+                page.child(self.ensemble_panel(cx))
+            })
             .when(self.show_more, |page| page.child(self.more_options(cx)))
     }
 }

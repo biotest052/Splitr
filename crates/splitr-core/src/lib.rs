@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod audio;
+pub mod ensemble;
 pub mod history;
 pub mod mix;
 pub mod models;

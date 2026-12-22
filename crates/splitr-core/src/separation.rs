@@ -1,5 +1,6 @@
 use crate::{
     audio,
+    ensemble::{self, Algorithm},
     models::Model,
     settings::{Advanced, Format, Preset, Settings, Stems},
     tools, worker,
@@ -240,7 +241,18 @@ pub async fn separate(
                 file_name(&settings.template, &song, stem, &model_name),
                 settings.format.extension()
             );
-            encode_stem(&parts, &pending.join(&name), settings.format).await?;
+            let weights: Vec<u32> = produced
+                .iter()
+                .map(|(_, model)| settings.ensemble.weight(&model.id))
+                .collect();
+            encode_stem(
+                &parts,
+                &weights,
+                settings.ensemble.algorithm,
+                &pending.join(&name),
+                settings.format,
+            )
+            .await?;
             names.push(name);
         }
         report_stage(Stage::CheckingOutput);
@@ -340,8 +352,17 @@ async fn run_ffmpeg(mut ffmpeg: tokio::process::Command) -> Result<()> {
     Ok(())
 }
 
-/// Adds the files within each model's group, then averages the groups.
-async fn encode_stem(parts: &[Vec<PathBuf>], output: &Path, format: Format) -> Result<()> {
+/// Adds the files within each model's group, then merges the groups.
+async fn encode_stem(
+    parts: &[Vec<PathBuf>],
+    weights: &[u32],
+    algorithm: Algorithm,
+    output: &Path,
+    format: Format,
+) -> Result<()> {
+    if parts.len() > 1 && !algorithm.is_average() {
+        return encode_merged(parts, weights, algorithm, output, format).await;
+    }
     let mut ffmpeg = quiet_ffmpeg();
     for file in parts.iter().flatten() {
         ffmpeg.arg("-i").arg(file);
@@ -362,11 +383,87 @@ async fn encode_stem(parts: &[Vec<PathBuf>], output: &Path, format: Format) -> R
         for group in 0..parts.len() {
             filter += &format!("[g{group}]");
         }
-        filter += &format!("amix=inputs={}:dropout_transition=0[out]", parts.len());
+        let weights: Vec<String> = weights.iter().map(u32::to_string).collect();
+        filter += &format!(
+            "amix=inputs={}:weights={}:dropout_transition=0[out]",
+            parts.len(),
+            weights.join(" ")
+        );
         ffmpeg.args(["-filter_complex", &filter, "-map", "[out]"]);
     }
     ffmpeg.args(format.encoder()).arg(output);
     run_ffmpeg(ffmpeg).await
+}
+
+/// Decodes every group to float stereo, merges them in memory and encodes the result.
+async fn encode_merged(
+    parts: &[Vec<PathBuf>],
+    weights: &[u32],
+    algorithm: Algorithm,
+    output: &Path,
+    format: Format,
+) -> Result<()> {
+    let mut decoded = Vec::new();
+    for files in parts {
+        let mut ffmpeg = quiet_ffmpeg();
+        for file in files {
+            ffmpeg.arg("-i").arg(file);
+        }
+        if files.len() > 1 {
+            let inputs: String = (0..files.len()).map(|i| format!("[{i}:a]")).collect();
+            ffmpeg.args([
+                "-filter_complex",
+                &format!(
+                    "{inputs}amix=inputs={}:normalize=0:dropout_transition=0[out]",
+                    files.len()
+                ),
+                "-map",
+                "[out]",
+            ]);
+        }
+        ffmpeg.args(["-f", "f32le", "-ar", "44100", "-ac", "2", "-"]);
+        let result = ffmpeg
+            .kill_on_drop(true)
+            .output()
+            .await
+            .context("Could not start FFmpeg to read a model's stem")?;
+        anyhow::ensure!(
+            result.status.success(),
+            "Reading a stem failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        decoded.push(
+            result
+                .stdout
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| f32::from_le_bytes(*bytes))
+                .collect::<Vec<f32>>(),
+        );
+    }
+    let merged = tokio::task::spawn_blocking({
+        let weights = weights.to_vec();
+        move || ensemble::combine(&decoded, &weights, algorithm)
+    })
+    .await?;
+    let raw = output.with_extension("raw");
+    fs::write(
+        &raw,
+        merged
+            .iter()
+            .flat_map(|value| value.clamp(-1., 1.).to_le_bytes())
+            .collect::<Vec<u8>>(),
+    )?;
+    let mut ffmpeg = quiet_ffmpeg();
+    ffmpeg
+        .args(["-f", "f32le", "-ar", "44100", "-ac", "2", "-i"])
+        .arg(&raw)
+        .args(format.encoder())
+        .arg(output);
+    let result = run_ffmpeg(ffmpeg).await;
+    let _ = fs::remove_file(&raw);
+    result
 }
 
 #[cfg(unix)]
@@ -628,9 +725,15 @@ mod tests {
             .map(|stem| directory.path().join(format!("{stem}.wav")))
             .into();
         // Two identical "models" average back to one.
-        encode_stem(&[group.clone(), group], &output, Format::Wav)
-            .await
-            .unwrap();
+        encode_stem(
+            &[group.clone(), group],
+            &[1, 1],
+            Algorithm::Average,
+            &output,
+            Format::Wav,
+        )
+        .await
+        .unwrap();
         let info = audio::inspect(&output).await.unwrap();
         assert_eq!(info.codec_name, "pcm_s16le");
         assert_eq!(info.channels, 2);

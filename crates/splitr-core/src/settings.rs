@@ -1,3 +1,4 @@
+use crate::ensemble::Ensemble;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -146,6 +147,7 @@ pub struct Settings {
     pub model: Option<String>,
     pub mode: ModelMode,
     pub extra_models: Vec<String>,
+    pub ensemble: Ensemble,
 }
 
 impl Default for Settings {
@@ -164,6 +166,7 @@ impl Default for Settings {
             model: None,
             mode: ModelMode::default(),
             extra_models: Vec::new(),
+            ensemble: Ensemble::default(),
         }
     }
 }
